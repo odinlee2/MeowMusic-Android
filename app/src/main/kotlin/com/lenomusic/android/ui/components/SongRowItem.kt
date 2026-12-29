@@ -53,6 +53,7 @@ fun SongRowItem(
     isPlayingCurrent: Boolean,
     isDownloaded: Boolean,
     showSourceBadge: Boolean = true,
+    mergedAlternateCount: Int = 0,
     multiSelectMode: Boolean = false,
     isSelected: Boolean = false,
     onClick: () -> Unit,
@@ -170,6 +171,12 @@ fun SongRowItem(
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary
                     )
+                    if (mergedAlternateCount > 0) {
+                        MetaBadge(
+                            text = "+${mergedAlternateCount}源",
+                            highlighted = false
+                        )
+                    }
                 }
                 if (track.durationSec > 0) {
                     Text(

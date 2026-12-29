@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -106,6 +108,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
     val libraryToolsState by viewModel.libraryToolsState.collectAsStateWithLifecycle()
     val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
     val inspectTrack by viewModel.inspectTrack.collectAsStateWithLifecycle()
+    val inspectAlternates by viewModel.inspectAlternates.collectAsStateWithLifecycle()
     val deleteCandidate by viewModel.deleteCandidate.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -349,6 +352,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                 onBack = viewModel::closeSettings,
                 onToggleSource = viewModel::toggleSource,
                 onSetLimit = viewModel::setLimitPerSource,
+                onSetDedupeSearch = viewModel::setDedupeSearchResults,
                 onSetWorkers = viewModel::setDownloadWorkers,
                 onSetDownloadLyric = viewModel::setDownloadLyricDefault,
                 onSetLyricMode = viewModel::setLyricMode,
@@ -412,6 +416,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
         ModalBottomSheet(onDismissRequest = viewModel::closeTrackDetails) {
             TrackDetailSheetContent(
                 track = track,
+                alternates = inspectAlternates,
                 isFavorite = track.uniqueKey in favorites,
                 onJumpToAlbum = {
                     viewModel.closeTrackDetails()
@@ -427,6 +432,14 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                 },
                 onDownloadLyricOnly = {
                     viewModel.downloadTrack(track, lyricOnly = true)
+                    viewModel.closeTrackDetails()
+                },
+                onPlayAlternate = { alt ->
+                    viewModel.closeTrackDetails()
+                    viewModel.playFromList(listOf(alt), 0)
+                },
+                onDownloadAlternate = { alt ->
+                    viewModel.downloadTrack(alt, lyricOnly = false)
                     viewModel.closeTrackDetails()
                 },
                 onToggleFavorite = {
@@ -534,6 +547,7 @@ private fun TabContentHost(
             onClearSearchHistory = viewModel::clearSearchHistory,
             onToggleSource = viewModel::toggleSource,
             onSetFormatFilter = viewModel::setFormatFilter,
+            onToggleDedupeSearch = viewModel::setDedupeSearchResults,
             onToggleShowHidden = viewModel::toggleShowHiddenRows,
             onRetryHidden = viewModel::retryHiddenSearchTracks,
             onToggleMultiSelect = viewModel::toggleMultiSelect,
@@ -586,11 +600,14 @@ private fun TabContentHost(
 @Composable
 private fun TrackDetailSheetContent(
     track: SongTrack,
+    alternates: List<SongTrack>,
     isFavorite: Boolean,
     onJumpToAlbum: () -> Unit,
     onJumpToArtist: () -> Unit,
     onDownloadAudio: () -> Unit,
     onDownloadLyricOnly: () -> Unit,
+    onPlayAlternate: (SongTrack) -> Unit,
+    onDownloadAlternate: (SongTrack) -> Unit,
     onToggleFavorite: () -> Unit,
     onDeleteLocal: () -> Unit
 ) {
@@ -656,6 +673,46 @@ private fun TrackDetailSheetContent(
                 label = "仅下载歌词（.lrc / .lrcx）",
                 onClick = onDownloadLyricOnly
             )
+            if (alternates.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = colors.hairline)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "已自动去重合并的其他平台音源（${alternates.size}）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary
+                )
+                Spacer(Modifier.height(6.dp))
+                alternates.take(5).forEach { alt ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${alt.source.displayName} · ${alt.ext.uppercase().ifBlank { "未知" }} ${alt.sizeText}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                            if (alt.album.isNotBlank()) {
+                                Text(
+                                    text = alt.album,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                        IconButton(onClick = { onPlayAlternate(alt) }) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "试听该音源", tint = colors.accentText)
+                        }
+                        IconButton(onClick = { onDownloadAlternate(alt) }) {
+                            Icon(Icons.Rounded.Download, contentDescription = "下载该音源", tint = colors.textPrimary)
+                        }
+                    }
+                }
+            }
         } else {
             SheetActionRow(
                 icon = Icons.Rounded.DeleteOutline,

@@ -82,6 +82,7 @@ import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
 import com.lenomusic.engine.model.TrackClassifier
+import com.lenomusic.engine.search.SearchResultDeduper
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -98,6 +99,7 @@ fun SearchScreen(
     onClearSearchHistory: () -> Unit,
     onToggleSource: (SourceId) -> Unit,
     onSetFormatFilter: (String) -> Unit,
+    onToggleDedupeSearch: (Boolean) -> Unit,
     onToggleShowHidden: () -> Unit,
     onRetryHidden: () -> Unit,
     onToggleMultiSelect: (String?) -> Unit,
@@ -107,7 +109,7 @@ fun SearchScreen(
     onDownloadCategoryGroup: (List<SongTrack>, String, DownloadFolderMode?) -> Unit,
     onPlayTrack: (List<SongTrack>, Int) -> Unit,
     onDownloadTrack: (SongTrack) -> Unit,
-    onInspectTrack: (SongTrack) -> Unit,
+    onInspectTrack: (SongTrack, List<SongTrack>) -> Unit,
     onOpenPlaylistImport: () -> Unit,
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -121,11 +123,23 @@ fun SearchScreen(
     } else {
         snap.allTracks.filter { it.isDownloadable || it.probeState == ProbeState.PROBING }
     }
-    val visibleTracks = if (settings.formatFilter.isBlank()) {
+    val formatFiltered = if (settings.formatFilter.isBlank()) {
         baseRows
     } else {
         baseRows.filter { it.ext.equals(settings.formatFilter, ignoreCase = true) }
     }
+    val dedupeResult = remember(formatFiltered, settings.dedupeSearchResults) {
+        if (settings.dedupeSearchResults) {
+            SearchResultDeduper.dedupe(formatFiltered)
+        } else {
+            null
+        }
+    }
+    val visibleTracks = dedupeResult?.tracks ?: formatFiltered
+    val alternatesByKey = remember(dedupeResult) {
+        dedupeResult?.items?.associate { it.primary.uniqueKey to it.alternates }.orEmpty()
+    }
+    val dedupedRemovedCount = dedupeResult?.removedCount ?: 0
 
     val groupedAlbums = remember(visibleTracks) { TrackClassifier.groupByAlbum(visibleTracks) }
     val groupedArtists = remember(visibleTracks) { TrackClassifier.groupByArtist(visibleTracks) }
@@ -223,6 +237,26 @@ fun SearchScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        FilterChip(
+                            selected = settings.dedupeSearchResults,
+                            onClick = { onToggleDedupeSearch(!settings.dedupeSearchResults) },
+                            leadingIcon = if (settings.dedupeSearchResults) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            label = {
+                                Text(
+                                    text = if (dedupedRemovedCount > 0) "自动去重 (-$dedupedRemovedCount)" else "自动去重",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.accentText.copy(alpha = 0.14f),
+                                selectedLabelColor = colors.accentText,
+                                selectedLeadingIconColor = colors.accentText
+                            )
+                        )
+                    }
                     val formats = listOf("" to "全部格式", "flac" to "无损 FLAC", "mp3" to "MP3")
                     items(formats) { (fmt, label) ->
                         val selected = settings.formatFilter == fmt
@@ -315,11 +349,12 @@ fun SearchScreen(
                             )
                         } else if (snap.keyword.isNotBlank()) {
                             val summary = snap.sourceCounts.entries.joinToString(" · ") { (k, v) -> "${k.displayName} $v" }
+                            val dedupeInfo = if (dedupedRemovedCount > 0) "（已跨源去重 $dedupedRemovedCount 首）" else ""
                             val errInfo = if (snap.sourceErrors.isNotEmpty()) {
                                 "（${snap.sourceErrors.keys.joinToString("/") { it.displayName }} 请求异常）"
                             } else ""
                             Text(
-                                text = "命中：${visibleTracks.size} 首可播  |  $summary$errInfo",
+                                text = "命中：${visibleTracks.size} 首可播$dedupeInfo  |  $summary$errInfo",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary
                             )
@@ -380,6 +415,7 @@ fun SearchScreen(
                         itemsIndexed(visibleTracks, key = { idx, t -> "${t.uniqueKey}_$idx" }) { index, track ->
                             val isSelected = track.uniqueKey in searchState.selectedKeys
                             val isOffline = track.uniqueKey in downloadedKeys
+                            val alts = alternatesByKey[track.uniqueKey].orEmpty()
                             Surface(color = colors.surfaceCard, modifier = Modifier.fillMaxWidth()) {
                                 Column {
                                     SongRowItem(
@@ -387,6 +423,7 @@ fun SearchScreen(
                                         isPlayingCurrent = currentPlayingKey == track.uniqueKey,
                                         isDownloaded = isOffline,
                                         showSourceBadge = true,
+                                        mergedAlternateCount = alts.size,
                                         multiSelectMode = searchState.multiSelectMode,
                                         isSelected = isSelected,
                                         onClick = {
@@ -402,7 +439,7 @@ fun SearchScreen(
                                             }
                                         },
                                         onDownloadClick = { onDownloadTrack(track) },
-                                        onMoreClick = { onInspectTrack(track) }
+                                        onMoreClick = { onInspectTrack(track, alts) }
                                     )
                                     if (index < visibleTracks.lastIndex) {
                                         HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = colors.hairline)
@@ -477,14 +514,16 @@ fun SearchScreen(
                                     if (expanded) {
                                         HorizontalDivider(color = colors.hairline)
                                         album.tracks.forEachIndexed { idx, track ->
+                                            val alts = alternatesByKey[track.uniqueKey].orEmpty()
                                             SongRowItem(
                                                 track = track,
                                                 isPlayingCurrent = currentPlayingKey == track.uniqueKey,
                                                 isDownloaded = track.uniqueKey in downloadedKeys,
                                                 showSourceBadge = true,
+                                                mergedAlternateCount = alts.size,
                                                 onClick = { onPlayTrack(album.tracks, idx) },
                                                 onDownloadClick = { onDownloadTrack(track) },
-                                                onMoreClick = { onInspectTrack(track) }
+                                                onMoreClick = { onInspectTrack(track, alts) }
                                             )
                                             if (idx < album.tracks.lastIndex) {
                                                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = colors.hairline)
@@ -561,14 +600,16 @@ fun SearchScreen(
                                     if (expanded) {
                                         HorizontalDivider(color = colors.hairline)
                                         artist.tracks.forEachIndexed { idx, track ->
+                                            val alts = alternatesByKey[track.uniqueKey].orEmpty()
                                             SongRowItem(
                                                 track = track,
                                                 isPlayingCurrent = currentPlayingKey == track.uniqueKey,
                                                 isDownloaded = track.uniqueKey in downloadedKeys,
                                                 showSourceBadge = true,
+                                                mergedAlternateCount = alts.size,
                                                 onClick = { onPlayTrack(artist.tracks, idx) },
                                                 onDownloadClick = { onDownloadTrack(track) },
-                                                onMoreClick = { onInspectTrack(track) }
+                                                onMoreClick = { onInspectTrack(track, alts) }
                                             )
                                             if (idx < artist.tracks.lastIndex) {
                                                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = colors.hairline)

@@ -170,6 +170,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _inspectTrack = MutableStateFlow<SongTrack?>(null)
     val inspectTrack: StateFlow<SongTrack?> = _inspectTrack.asStateFlow()
 
+    private val _inspectAlternates = MutableStateFlow<List<SongTrack>>(emptyList())
+    val inspectAlternates: StateFlow<List<SongTrack>> = _inspectAlternates.asStateFlow()
+
     private val _deleteCandidate = MutableStateFlow<SongTrack?>(null)
     val deleteCandidate: StateFlow<SongTrack?> = _deleteCandidate.asStateFlow()
 
@@ -276,12 +279,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _historyFilter.value = filter
     }
 
-    fun openTrackDetails(track: SongTrack) {
+    fun openTrackDetails(track: SongTrack, alternates: List<SongTrack> = emptyList()) {
         _inspectTrack.value = track
+        _inspectAlternates.value = alternates
     }
 
     fun closeTrackDetails() {
         _inspectTrack.value = null
+        _inspectAlternates.value = emptyList()
     }
 
     fun requestDeleteLocalTrack(track: SongTrack) {
@@ -730,6 +735,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setFormatFilter(ext: String) {
         viewModelScope.launch { settingsRepo.updateFormatFilter(ext) }
+    }
+
+    fun setDedupeSearchResults(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.updateDedupeSearchResults(enabled) }
+        _snackbarMessages.tryEmit(
+            if (enabled) "已开启搜索跨平台自动去重（优先保留最高音质）" else "已关闭搜索自动去重，显示全部平台结果"
+        )
     }
 
     fun setLimitPerSource(limit: Int) {

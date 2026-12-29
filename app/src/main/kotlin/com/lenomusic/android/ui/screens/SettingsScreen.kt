@@ -62,6 +62,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onToggleSource: (SourceId) -> Unit,
     onSetLimit: (Int) -> Unit,
+    onSetDedupeSearch: (Boolean) -> Unit,
     onSetWorkers: (Int) -> Unit,
     onSetDownloadLyric: (Boolean) -> Unit,
     onSetLyricMode: (LyricMode) -> Unit,
@@ -311,6 +312,16 @@ fun SettingsScreen(
                         valueRange = 5f..50f,
                         steps = 8,
                         colors = SliderDefaults.colors(thumbColor = colors.accentFill, activeTrackColor = colors.accentFill)
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "搜索结果自动跨平台去重",
+                        subtitle = "合并来自不同平台的同一首歌曲，自动保留最高音质（保留 Live/伴奏 等不同版本，可在详情中查看其他音源）",
+                        checked = settings.dedupeSearchResults,
+                        onCheckedChange = onSetDedupeSearch
                     )
                 }
             }

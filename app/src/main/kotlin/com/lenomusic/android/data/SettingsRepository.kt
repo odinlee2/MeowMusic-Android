@@ -25,6 +25,7 @@ data class AppSettings(
     val enabledSources: Set<SourceId> = SourceId.defaultEnabled,
     val limitPerSource: Int = 20,
     val formatFilter: String = "",
+    val dedupeSearchResults: Boolean = true,
     val downloadWorkers: Int = 4,
     val downloadLyricByDefault: Boolean = true,
     val lyricMode: LyricMode = LyricMode.BOTH,
@@ -70,6 +71,7 @@ class SettingsRepository(private val context: Context) {
         val SOURCES_SET = booleanPreferencesKey("sources_set")
         val LIMIT = intPreferencesKey("limit_per_source")
         val FORMAT_FILTER = stringPreferencesKey("format_filter")
+        val DEDUPE_SEARCH = booleanPreferencesKey("dedupe_search_results")
         val WORKERS = intPreferencesKey("download_workers")
         val LYRIC_DEFAULT = booleanPreferencesKey("download_lyric_default")
         val LYRIC_MODE = stringPreferencesKey("lyric_mode")
@@ -102,6 +104,7 @@ class SettingsRepository(private val context: Context) {
             enabledSources = sources,
             limitPerSource = (prefs[Keys.LIMIT] ?: 20).coerceIn(5, 50),
             formatFilter = prefs[Keys.FORMAT_FILTER] ?: "",
+            dedupeSearchResults = prefs[Keys.DEDUPE_SEARCH] ?: true,
             downloadWorkers = (prefs[Keys.WORKERS] ?: 4).coerceIn(1, 16),
             downloadLyricByDefault = prefs[Keys.LYRIC_DEFAULT] ?: true,
             lyricMode = LyricMode.fromId(prefs[Keys.LYRIC_MODE] ?: "both"),
@@ -137,6 +140,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateFormatFilter(ext: String) {
         context.lenoDataStore.edit { it[Keys.FORMAT_FILTER] = ext.lowercase() }
+    }
+
+    suspend fun updateDedupeSearchResults(enabled: Boolean) {
+        context.lenoDataStore.edit { it[Keys.DEDUPE_SEARCH] = enabled }
     }
 
     suspend fun updateWorkers(workers: Int) {
