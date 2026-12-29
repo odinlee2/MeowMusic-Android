@@ -99,11 +99,13 @@ enum class SearchViewMode(val label: String) {
 sealed interface LibraryRoute {
     data object Home : LibraryRoute
     data object Songs : LibraryRoute
+    data object Playlists : LibraryRoute
     data object Albums : LibraryRoute
     data object Artists : LibraryRoute
     data object Languages : LibraryRoute
     data object Favorites : LibraryRoute
     data object Lossless : LibraryRoute
+    data class PlaylistDetail(val playlistName: String) : LibraryRoute
     data class AlbumDetail(val albumKey: String) : LibraryRoute
     data class ArtistDetail(val artistName: String) : LibraryRoute
     data class LanguageDetail(val language: TrackLanguage) : LibraryRoute
@@ -521,12 +523,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadDiscoverItem(item: ImportTrackItem) {
         val itemKey = "${item.platform}:${item.platformId}:${item.title}"
+        val activePlaylistName = _discoverState.value.openedPlaylist?.name.orEmpty()
         viewModelScope.launch {
             _discoverState.update { it.copy(resolvingItemKey = itemKey) }
             val resolved = repository.resolveDiscoverTrack(item, settings.value.enabledSources)
             _discoverState.update { if (it.resolvingItemKey == itemKey) it.copy(resolvingItemKey = null) else it }
             if (resolved != null) {
-                downloadTrack(resolved)
+                downloadTrack(resolved, playlistName = activePlaylistName)
             } else {
                 _snackbarMessages.tryEmit("暂未找到《${item.title}》的可用下载直链")
             }
@@ -835,16 +838,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Downloads & Library Maintenance ====================
 
-    fun downloadTrack(track: SongTrack, lyricOnly: Boolean = false, forceRedownload: Boolean = false) {
+    fun downloadTrack(
+        track: SongTrack,
+        lyricOnly: Boolean = false,
+        forceRedownload: Boolean = false,
+        playlistName: String = ""
+    ) {
         viewModelScope.launch {
             val added = repository.enqueueDownloadChecked(
                 track = track,
-                optionsOverride = settings.value.toDownloadOptions(lyricOnly = lyricOnly),
+                optionsOverride = settings.value.toDownloadOptions(
+                    lyricOnly = lyricOnly,
+                    playlistName = playlistName
+                ),
                 forceRedownload = forceRedownload
             )
             val msg = when {
                 !added -> "《${track.name}》已在本地曲库中（去重跳过）"
                 lyricOnly -> "正在下载《${track.name}》歌词"
+                playlistName.isNotBlank() -> "已加入歌单《$playlistName》下载：《${track.name}》"
                 else -> "已加入下载：《${track.name}》"
             }
             _snackbarMessages.tryEmit(msg)
@@ -1007,13 +1019,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _snackbarMessages.tryEmit("请至少勾选一首已匹配的歌曲")
             return
         }
+        val playlistFolder = st.playlistName.trim().ifBlank { "导入歌单" }
         viewModelScope.launch {
             val report = repository.enqueueBatchChecked(
                 tracks = tracks,
-                playlistName = st.playlistName,
+                playlistName = playlistFolder,
                 forceRedownload = true // User explicitly checked rows in import sheet
             )
-            _snackbarMessages.tryEmit("已将歌单中 ${report.enqueuedCount} 首歌曲加入下载队列")
+            _snackbarMessages.tryEmit("已将 ${report.enqueuedCount} 首加入下载，将自动归档至「歌单 / $playlistFolder」")
             closePlaylistImport()
             selectTab(RootTab.DOWNLOADS)
             selectDownloadsSegment(DownloadsSegment.TASKS)

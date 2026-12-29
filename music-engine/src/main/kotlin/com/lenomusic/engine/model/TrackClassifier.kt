@@ -36,6 +36,15 @@ data class LanguageGroup(
     val tracks: List<SongTrack>
 )
 
+data class PlaylistGroup(
+    val name: String,
+    val coverUrl: String,
+    val tracks: List<SongTrack>
+) {
+    val totalSizeBytes: Long get() = tracks.sumOf { it.sizeBytes }
+    val hasLossless: Boolean get() = tracks.any { it.isLossless }
+}
+
 /**
  * Pure Kotlin classifier for Apple Music style Library organization:
  * groups local tracks by Album, Artist (splitting featured artists), Language, and Lossless quality.
@@ -158,5 +167,16 @@ object TrackClassifier {
                 LanguageGroup(language = lang, coverUrl = cover, tracks = list)
             }
             .sortedByDescending { it.tracks.size }
+    }
+
+    fun groupByPlaylist(tracks: List<SongTrack>): List<PlaylistGroup> {
+        return tracks
+            .filter { it.playlistName.isNotBlank() }
+            .groupBy { it.playlistName.trim() }
+            .map { (name, list) ->
+                val cover = list.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty()
+                PlaylistGroup(name = name, coverUrl = cover, tracks = list)
+            }
+            .sortedWith(compareByDescending<PlaylistGroup> { it.tracks.size }.thenBy { it.name })
     }
 }

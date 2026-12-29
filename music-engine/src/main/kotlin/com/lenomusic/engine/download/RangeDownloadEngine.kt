@@ -560,6 +560,10 @@ class RangeDownloadEngine(
         if (tpl.isNotEmpty() && NameTemplateEngine.validate(tpl).isEmpty()) {
             return NameTemplateEngine.renderSubdir(tpl, ctx)
         }
+        val cleanPlaylist = FormatUtils.sanitizeFileName(task.options.playlistName)
+        if (cleanPlaylist.isNotEmpty()) {
+            return "歌单/$cleanPlaylist"
+        }
         return task.track.buildSubFolderPath(task.options.folderMode)
     }
 

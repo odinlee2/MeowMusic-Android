@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
@@ -65,6 +66,7 @@ import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.ArtistGroup
 import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.LanguageGroup
+import com.lenomusic.engine.model.PlaylistGroup
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.TrackLanguage
@@ -94,8 +96,12 @@ fun LibraryScreen(
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
-    val albums = remember(localTracks) { TrackClassifier.groupByAlbum(localTracks) }
-    val artists = remember(localTracks) { TrackClassifier.groupByArtist(localTracks) }
+    val playlists = remember(localTracks) { TrackClassifier.groupByPlaylist(localTracks) }
+    // Exclude tracks downloaded inside 歌单/<name>/ from Albums & Artists so importing a 60-track
+    // multi-artist playlist never clutters Albums and Artists with dozens of 1-song artists.
+    val standaloneTracks = remember(localTracks) { localTracks.filter { it.playlistName.isBlank() } }
+    val albums = remember(standaloneTracks) { TrackClassifier.groupByAlbum(standaloneTracks) }
+    val artists = remember(standaloneTracks) { TrackClassifier.groupByArtist(standaloneTracks) }
     val languages = remember(localTracks, trackLanguages) { TrackClassifier.groupByLanguage(localTracks, trackLanguages) }
     val favoriteTracks = remember(localTracks, favorites) { localTracks.filter { it.uniqueKey in favorites } }
     val losslessTracks = remember(localTracks) { localTracks.filter { it.isLossless } }
@@ -103,6 +109,7 @@ fun LibraryScreen(
     when (route) {
         LibraryRoute.Home -> LibraryHomeView(
             localTracks = localTracks,
+            playlistCount = playlists.size,
             albumCount = albums.size,
             artistCount = artists.size,
             languageCount = languages.size,
@@ -119,6 +126,32 @@ fun LibraryScreen(
             bottomContentPadding = bottomContentPadding,
             modifier = modifier
         )
+
+        LibraryRoute.Playlists -> PlaylistsListView(
+            playlists = playlists,
+            onBack = onPopBack,
+            onOpenPlaylist = { onNavigate(LibraryRoute.PlaylistDetail(it.name)) },
+            bottomContentPadding = bottomContentPadding,
+            modifier = modifier
+        )
+
+        is LibraryRoute.PlaylistDetail -> {
+            val group = playlists.firstOrNull { it.name == route.playlistName }
+            val sizeLabel = group?.totalSizeBytes?.takeIf { it > 0L }?.let { " · ${FormatUtils.formatSize(it)}" }.orEmpty()
+            TrackCollectionView(
+                title = route.playlistName,
+                subtitle = "本地歌单 · ${group?.tracks?.size ?: 0} 首$sizeLabel",
+                tracks = group?.tracks.orEmpty(),
+                emptyHint = "该歌单目录下暂无音频文件。",
+                currentPlayingKey = currentPlayingKey,
+                onBack = onPopBack,
+                onPlayTrack = onPlayTrack,
+                onPlayAll = onPlayAll,
+                onInspectTrack = onInspectTrack,
+                bottomContentPadding = bottomContentPadding,
+                modifier = modifier
+            )
+        }
 
         LibraryRoute.Songs -> TrackCollectionView(
             title = "歌曲",
@@ -237,6 +270,7 @@ fun LibraryScreen(
 @Composable
 private fun LibraryHomeView(
     localTracks: List<SongTrack>,
+    playlistCount: Int,
     albumCount: Int,
     artistCount: Int,
     languageCount: Int,
@@ -328,6 +362,7 @@ private fun LibraryHomeView(
         // Apple Music Style Category Navigation List (with disclosure chevrons)
         item {
             val categories = listOf(
+                CategoryEntry(Icons.AutoMirrored.Rounded.QueueMusic, "歌单", playlistCount, LibraryRoute.Playlists),
                 CategoryEntry(Icons.Rounded.MusicNote, "歌曲", localTracks.size, LibraryRoute.Songs),
                 CategoryEntry(Icons.Rounded.Album, "专辑", albumCount, LibraryRoute.Albums),
                 CategoryEntry(Icons.Rounded.Person, "艺人", artistCount, LibraryRoute.Artists),
@@ -1055,6 +1090,135 @@ private fun LanguagesListView(
                     }
                     if (idx < languages.lastIndex) {
                         HorizontalDivider(modifier = Modifier.padding(start = 78.dp), color = colors.hairline)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistsListView(
+    playlists: List<PlaylistGroup>,
+    onBack: () -> Unit,
+    onOpenPlaylist: (PlaylistGroup) -> Unit,
+    bottomContentPadding: PaddingValues,
+    modifier: Modifier = Modifier
+) {
+    val colors = LenoTheme.colors
+    LazyColumn(
+        modifier = modifier.fillMaxSize().background(colors.surfaceCanvas),
+        contentPadding = bottomContentPadding
+    ) {
+        item {
+            SubPageTopBar(title = "歌单", onBack = onBack)
+            Text(
+                text = "从「导入歌单」或「发现 → 精选歌单」下载的曲目会自动归档到 歌单/<歌单名>/ 目录，不打乱专辑与艺人列表。",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
+        if (playlists.isEmpty()) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(LenoRadii.card),
+                    color = colors.surfaceCard
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("还没有本地歌单", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "在「发现」点进精选歌单或在「搜索 → 导入歌单」批量下载后，歌单会自动完整收录在这里。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(playlists, key = { _, g -> g.name }) { idx, group ->
+                Surface(color = colors.surfaceCard, modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPlaylist(group) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.accentText.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (group.coverUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = group.coverUrl,
+                                        contentDescription = group.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = null,
+                                        tint = colors.accentText
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = group.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val sz = group.totalSizeBytes.takeIf { it > 0L }?.let { " · ${FormatUtils.formatSize(it)}" }.orEmpty()
+                                    Text(
+                                        text = "${group.tracks.size} 首$sz",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (group.hasLossless) {
+                                        MetaBadge(text = "FLAC", highlighted = true)
+                                    }
+                                }
+                            }
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary.copy(alpha = 0.6f)
+                            )
+                        }
+                        if (idx < playlists.lastIndex) {
+                            HorizontalDivider(modifier = Modifier.padding(start = 84.dp), color = colors.hairline)
+                        }
                     }
                 }
             }

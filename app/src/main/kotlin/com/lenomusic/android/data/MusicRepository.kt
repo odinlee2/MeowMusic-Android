@@ -350,6 +350,7 @@ class MusicRepository(
             if (leg.exists() && leg.canRead()) add(leg)
         }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
 
+        val rootCanons = roots.map { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
         val files = roots.flatMap { root ->
             root.walkTopDown()
                 .onEnter { sub -> sub == root || !sub.name.startsWith('.') }
@@ -358,6 +359,21 @@ class MusicRepository(
         }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
             .sortedByDescending { it.lastModified() }
         val dir = downloadsDir
+
+        fun detectPlaylistFromPath(audioFile: File): String {
+            val fCanon = runCatching { audioFile.canonicalPath }.getOrDefault(audioFile.absolutePath)
+            for (rc in rootCanons) {
+                val prefix = if (rc.endsWith(File.separator)) rc else "$rc${File.separator}"
+                if (fCanon.startsWith(prefix)) {
+                    val rel = fCanon.substring(prefix.length).replace('\\', '/')
+                    val parts = rel.split('/').filter { it.isNotBlank() }
+                    if (parts.size >= 3 && (parts[0] == "歌单" || parts[0].equals("Playlists", ignoreCase = true))) {
+                        return parts[1].trim()
+                    }
+                }
+            }
+            return ""
+        }
 
         // Index download history by outputPath and title+artist as cover/source fallback
         val historyEntries = database.historyFlow.value
@@ -425,6 +441,7 @@ class MusicRepository(
                 name = title,
                 artist = artist.ifBlank { "本地曲目" },
                 album = album,
+                playlistName = detectPlaylistFromPath(file),
                 durationSec = durationSec,
                 ext = file.extension.lowercase(),
                 sizeBytes = file.length(),
@@ -911,6 +928,7 @@ class MusicRepository(
         var movedCount = 0
 
         for (track in tracks) {
+            if (track.playlistName.isNotBlank()) continue // Preserve playlist folder structure
             val oldAudio = File(track.localPath)
             if (!oldAudio.exists()) continue
             val detectedLang = langs[track.localPath.ifBlank { track.uniqueKey }]

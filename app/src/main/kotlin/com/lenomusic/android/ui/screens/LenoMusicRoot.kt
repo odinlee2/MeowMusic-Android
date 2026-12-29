@@ -688,6 +688,10 @@ private fun TrackDetailSheetContent(
             append("  ·  来源：${if (track.localPath.isNotBlank()) "本地文件" else track.source.displayName}")
         }
         Text(text = meta, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+        if (track.playlistName.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(text = "所属歌单：${track.playlistName}", style = MaterialTheme.typography.labelSmall, color = colors.accentText)
+        }
         if (track.localPath.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(text = "路径：${track.localPath}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
