@@ -130,14 +130,27 @@ object PlaylistLinkFetcher {
     private fun fetchNetease(http: EngineHttpClient, id: String): PlaylistLinkResult {
         if (id.isBlank()) return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云歌单链接里没找到 id")
         val headers = mapOf("Referer" to "https://music.163.com/", "Origin" to "https://music.163.com")
-        val resp = http.get("https://music.163.com/api/playlist/detail?id=$id", headers)
-        if (!resp.isOk) {
-            return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云歌单请求失败（HTTP ${resp.code}）")
+
+        // Prefer v6 API which returns the full `playlist.trackIds` list (even for 500+ song playlists
+        // and user "我喜欢的音乐"), falling back to legacy v1 if v6 fails.
+        var res: JsonObject? = null
+        val v6Resp = http.get("https://music.163.com/api/v6/playlist/detail?id=$id&n=100000&s=8", headers)
+        if (v6Resp.isOk) {
+            val v6Root = runCatching { json.parseToJsonElement(v6Resp.bodyText).jsonObject }.getOrNull()
+            res = (v6Root?.get("playlist") as? JsonObject) ?: (v6Root?.get("result") as? JsonObject)
         }
-        val root = runCatching { json.parseToJsonElement(resp.bodyText).jsonObject }.getOrNull()
-            ?: return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云返回内容无法解析")
-        val res = (root["result"] as? JsonObject) ?: (root["playlist"] as? JsonObject)
-            ?: return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云歌单不存在或需要登录（私密歌单 / 我喜欢的音乐）")
+        if (res == null) {
+            val v1Resp = http.get("https://music.163.com/api/playlist/detail?id=$id", headers)
+            if (!v1Resp.isOk) {
+                return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云歌单请求失败（HTTP ${v1Resp.code}）")
+            }
+            val v1Root = runCatching { json.parseToJsonElement(v1Resp.bodyText).jsonObject }.getOrNull()
+                ?: return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云返回内容无法解析")
+            res = (v1Root["result"] as? JsonObject) ?: (v1Root["playlist"] as? JsonObject)
+        }
+        if (res == null) {
+            return PlaylistLinkResult(ok = false, platform = "netease", error = "网易云歌单不存在或需要登录（私密歌单）")
+        }
 
         val playlistName = res["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val ids = mutableListOf<String>()
@@ -159,10 +172,10 @@ object PlaylistLinkFetcher {
             return PlaylistLinkResult(ok = true, name = playlistName, platform = "netease", items = emptyList())
         }
 
-        val items = mutableListOf<ImportTrackItem>()
+        val byId = LinkedHashMap<String, ImportTrackItem>(ids.size)
         var pos = 0
         while (pos < ids.size) {
-            val end = minOf(pos + 100, ids.size)
+            val end = minOf(pos + 80, ids.size)
             val cParam = ids.subList(pos, end).joinToString(",", prefix = "[", postfix = "]") { """{"id":$it}""" }
             val detailUrl = "https://music.163.com/api/v3/song/detail?c=${EngineHttpClient.urlEncode(cParam)}"
             val dr = http.get(detailUrl, headers)
@@ -173,7 +186,7 @@ object PlaylistLinkFetcher {
                         val s = elem as? JsonObject ?: return@forEach
                         val sid = s["id"]?.jsonPrimitive?.longOrNull?.toString().orEmpty()
                         val title = s["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (title.isBlank()) return@forEach
+                        if (sid.isBlank() || title.isBlank()) return@forEach
                         val artist = (s["ar"] as? JsonArray)
                             ?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
                             ?.filter { it.isNotBlank() }
@@ -181,7 +194,7 @@ object PlaylistLinkFetcher {
                             .orEmpty()
                         val album = (s["al"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
                         val dt = s["dt"]?.jsonPrimitive?.longOrNull ?: 0L
-                        items += ImportTrackItem(
+                        byId[sid] = ImportTrackItem(
                             title = title,
                             artist = artist,
                             album = album,
@@ -196,7 +209,9 @@ object PlaylistLinkFetcher {
             }
             pos = end
         }
-        return PlaylistLinkResult(ok = true, name = playlistName, platform = "netease", items = items)
+        // Preserve original playlist order from trackIds
+        val orderedItems = ids.mapNotNull { byId[it] }
+        return PlaylistLinkResult(ok = true, name = playlistName, platform = "netease", items = orderedItems)
     }
 
     private fun fetchQq(http: EngineHttpClient, id: String): PlaylistLinkResult {

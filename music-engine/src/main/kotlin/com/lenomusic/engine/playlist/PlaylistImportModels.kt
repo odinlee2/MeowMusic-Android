@@ -39,11 +39,18 @@ data class MatchCandidate(
     val track: SongTrack
 )
 
+enum class ImportMatchState {
+    PENDING,
+    MATCHING,
+    DONE
+}
+
 data class MatchedImportRow(
     val item: ImportTrackItem,
     val candidates: List<MatchCandidate> = emptyList(),
     val selectedCandidateIndex: Int = 0,
     val tier: MatchTier = MatchTier.UNMATCHED,
+    val matchState: ImportMatchState = ImportMatchState.PENDING,
     val isTie: Boolean = false,
     val dedupeHit: DedupeHit = DedupeHit.NONE,
     val checked: Boolean = false

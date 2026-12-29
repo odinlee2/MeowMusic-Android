@@ -48,6 +48,7 @@ import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.android.ui.theme.LenoTheme
 import com.lenomusic.engine.dedupe.DedupeHit
 import com.lenomusic.engine.matching.MatchTier
+import com.lenomusic.engine.playlist.ImportMatchState
 import com.lenomusic.engine.playlist.MatchedImportRow
 
 /**
@@ -138,7 +139,7 @@ fun PlaylistImportScreen(
                     onValueChange = onInputChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(104.dp),
+                        .height(if (state.rows.isNotEmpty()) 68.dp else 104.dp),
                     placeholder = {
                         Text(
                             "示例：\nhttps://music.163.com/#/playlist?id=...\n或每行一首：晴天 - 周杰伦",
@@ -214,7 +215,7 @@ fun PlaylistImportScreen(
                 val statusText = if (state.parsing) {
                     "正在拉取并解析歌单曲目…"
                 } else {
-                    "正在匹配 ${state.doneCount}/${state.totalCount}：${state.currentTitle}" +
+                    "并发匹配中 ${state.doneCount}/${state.totalCount}：${state.currentTitle}" +
                         if (state.currentSourceLabel.isNotBlank()) "（${state.currentSourceLabel}）" else ""
                 }
                 Text(
@@ -227,24 +228,28 @@ fun PlaylistImportScreen(
             }
         }
 
+        // Pinned Summary Bar (never gets clipped by LazyColumn scroll edge)
+        if (state.rows.isNotEmpty()) {
+            val highCnt = state.rows.count { it.matchState == ImportMatchState.DONE && it.tier == MatchTier.HIGH }
+            val dupCnt = state.rows.count { it.dedupeHit != DedupeHit.NONE }
+            Text(
+                text = "共 ${state.rows.size} 首 · 高置信 $highCnt · 已下载去重 $dupCnt · 已勾选 $checkedCount",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+        }
+
         // Results List
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (state.rows.isNotEmpty()) {
-                item {
-                    val highCnt = state.rows.count { it.tier == MatchTier.HIGH }
-                    val dupCnt = state.rows.count { it.dedupeHit != DedupeHit.NONE }
-                    Text(
-                        text = "共 ${state.rows.size} 首 · 高置信 $highCnt · 已下载去重 $dupCnt · 已勾选 $checkedCount",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                }
-            }
             itemsIndexed(state.rows, key = { idx, r -> "${idx}_${r.item.title}_${r.item.artist}" }) { idx, row ->
                 ImportMatchRowCard(
                     row = row,
@@ -329,9 +334,19 @@ private fun ImportMatchRowCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val tierHighlighted = row.tier == MatchTier.HIGH
-                    val scoreLabel = if (row.topScore >= 0) "${row.tier.label} ${row.topScore}%" else row.tier.label
-                    MetaBadge(text = scoreLabel, highlighted = tierHighlighted)
+                    when (row.matchState) {
+                        ImportMatchState.PENDING -> {
+                            MetaBadge(text = "等待匹配", highlighted = false)
+                        }
+                        ImportMatchState.MATCHING -> {
+                            MetaBadge(text = "匹配中…", highlighted = true)
+                        }
+                        ImportMatchState.DONE -> {
+                            val tierHighlighted = row.tier == MatchTier.HIGH
+                            val scoreLabel = if (row.topScore >= 0) "${row.tier.label} ${row.topScore}%" else row.tier.label
+                            MetaBadge(text = scoreLabel, highlighted = tierHighlighted)
+                        }
+                    }
                     if (cand != null) {
                         MetaBadge(
                             text = "${cand.track.source.displayName} · ${cand.track.ext.uppercase().ifBlank { "MP3" }}",
