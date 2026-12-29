@@ -14,6 +14,10 @@ import com.lenomusic.engine.dedupe.CompletedTrackRecord
 import com.lenomusic.engine.dedupe.DedupeHit
 import com.lenomusic.engine.dedupe.DownloadDeduper
 import com.lenomusic.engine.dedupe.HistoryDedupeIndex
+import com.lenomusic.engine.discovery.DiscoverPlaylistCard
+import com.lenomusic.engine.discovery.DiscoveryEngine
+import com.lenomusic.engine.discovery.RadioTrackItem
+import com.lenomusic.engine.discovery.TasteSeed
 import com.lenomusic.engine.download.RangeDownloadEngine
 import com.lenomusic.engine.library.AudioQualityRank
 import com.lenomusic.engine.library.DuplicateGroup
@@ -100,6 +104,7 @@ class MusicRepository(
     val lyricFetcher = LyricFetcher(http)
     private val searchEngine = TwoStageSearchEngine(http)
     private val albumCompletionEngine = AlbumCompletionEngine(http)
+    private val discoveryEngine = DiscoveryEngine(http)
     private val downloadEngine = RangeDownloadEngine(http, lyricFetcher)
     private val playlistMatcher = PlaylistMatcher(http)
 
@@ -616,6 +621,56 @@ class MusicRepository(
             limitPerSource = limitPerSource,
             dedupeIndex = buildDedupeIndex()
         )
+
+    // ==================== Discovery, Personal Radio & Curated Playlists ====================
+
+    suspend fun fetchPersonalRadio(
+        seeds: List<TasteSeed>,
+        topArtists: List<String>,
+        excludeKeys: Set<String>,
+        enabledSources: Set<SourceId>,
+        targetCount: Int = 12
+    ): List<RadioTrackItem> = withContext(Dispatchers.IO) {
+        discoveryEngine.buildPersonalRadio(
+            seeds = seeds,
+            topArtists = topArtists,
+            excludeKeys = excludeKeys,
+            enabledSources = enabledSources,
+            targetCount = targetCount
+        )
+    }
+
+    suspend fun fetchForYouPlaylists(
+        topArtists: List<String>,
+        seedTracks: List<TasteSeed>
+    ): List<DiscoverPlaylistCard> = withContext(Dispatchers.IO) {
+        discoveryEngine.fetchForYouPlaylists(topArtists, seedTracks)
+    }
+
+    suspend fun fetchCategoryPlaylists(category: String): List<DiscoverPlaylistCard> =
+        withContext(Dispatchers.IO) {
+            discoveryEngine.fetchCategoryPlaylists(category, limit = 18)
+        }
+
+    suspend fun fetchDiscoverPlaylistDetail(playlistId: String): PlaylistLinkResult =
+        withContext(Dispatchers.IO) {
+            discoveryEngine.fetchPlaylistDetail(playlistId)
+        }
+
+    suspend fun resolveDiscoverTrack(item: ImportTrackItem, enabledSources: Set<SourceId>): SongTrack? =
+        withContext(Dispatchers.IO) {
+            val ordered = buildList {
+                if (SourceId.KUWO in enabledSources) add(SourceId.KUWO)
+                if (SourceId.NETEASE in enabledSources) add(SourceId.NETEASE)
+                if (SourceId.QQ in enabledSources) add(SourceId.QQ)
+                if (SourceId.KUGOU in enabledSources) add(SourceId.KUGOU)
+                if (isEmpty()) {
+                    add(SourceId.KUWO)
+                    add(SourceId.NETEASE)
+                }
+            }
+            discoveryEngine.resolvePlayableRadioTrack(item, ordered)
+        }
 
     // ==================== Library Health, Dedupe & Safe Quality Upgrade ====================
 

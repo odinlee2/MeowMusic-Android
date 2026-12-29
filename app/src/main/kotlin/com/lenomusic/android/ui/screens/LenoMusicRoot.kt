@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -103,7 +104,9 @@ fun LenoMusicRoot(
     val history by viewModel.downloadHistory.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val playStats by viewModel.playStats.collectAsStateWithLifecycle()
     val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
     val showPlaylistImport by viewModel.showPlaylistImport.collectAsStateWithLifecycle()
@@ -132,16 +135,18 @@ fun LenoMusicRoot(
         tasks.count { it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RESOLVING, DownloadStatus.DOWNLOADING, DownloadStatus.TAGGING) }
     }
 
-    // Predictive Back handling for overlays and nested Library pages
+    // Predictive Back handling for overlays and nested Library/Discover pages
     BackHandler(
         enabled = showNowPlaying || showSettings || showPlaylistImport || showLibraryTools ||
-            (activeTab == RootTab.LIBRARY && libraryBackStack.size > 1)
+            (activeTab == RootTab.LIBRARY && libraryBackStack.size > 1) ||
+            (activeTab == RootTab.DISCOVER && discoverState.openedPlaylist != null)
     ) {
         when {
             showNowPlaying -> viewModel.closeNowPlaying()
             showPlaylistImport -> viewModel.closePlaylistImport()
             showLibraryTools -> viewModel.closeLibraryTools()
             showSettings -> viewModel.closeSettings()
+            activeTab == RootTab.DISCOVER && discoverState.openedPlaylist != null -> viewModel.closeDiscoverPlaylist()
             else -> viewModel.popLibraryBack()
         }
     }
@@ -203,6 +208,8 @@ fun LenoMusicRoot(
                             history = history,
                             recentSearches = recentSearches,
                             searchState = searchState,
+                            discoverState = discoverState,
+                            playStats = playStats,
                             settings = settings,
                             downloadedKeys = downloadedKeys,
                             currentPlayingKey = playback.currentTrack?.uniqueKey,
@@ -310,6 +317,8 @@ fun LenoMusicRoot(
                         history = history,
                         recentSearches = recentSearches,
                         searchState = searchState,
+                        discoverState = discoverState,
+                        playStats = playStats,
                         settings = settings,
                         downloadedKeys = downloadedKeys,
                         currentPlayingKey = playback.currentTrack?.uniqueKey,
@@ -490,6 +499,7 @@ fun LenoMusicRoot(
 private fun TabIconWithBadge(tab: RootTab, activeDownloads: Int) {
     val icon: ImageVector = when (tab) {
         RootTab.LIBRARY -> Icons.Rounded.LibraryMusic
+        RootTab.DISCOVER -> Icons.Rounded.Explore
         RootTab.SEARCH -> Icons.Rounded.Search
         RootTab.DOWNLOADS -> Icons.Rounded.Download
     }
@@ -520,6 +530,8 @@ private fun TabContentHost(
     history: List<com.lenomusic.android.data.DownloadHistoryEntry>,
     recentSearches: List<String>,
     searchState: com.lenomusic.android.ui.state.SearchUiState,
+    discoverState: com.lenomusic.android.ui.state.DiscoverUiState,
+    playStats: List<com.lenomusic.android.data.PlayStatEntry>,
     settings: com.lenomusic.android.data.AppSettings,
     downloadedKeys: Set<String>,
     currentPlayingKey: String?,
@@ -547,6 +559,34 @@ private fun TabContentHost(
             onInspectTrack = viewModel::openTrackDetails,
             bottomContentPadding = bottomContentPadding
         )
+
+        RootTab.DISCOVER -> {
+            val smartMixes = remember(localTracks, playStats, trackLanguages) {
+                viewModel.buildLocalSmartMixes(localTracks, playStats, trackLanguages)
+            }
+            val tasteSummary = remember(localTracks, playStats, favorites) {
+                viewModel.buildTasteSummary(localTracks, playStats, favorites)
+            }
+            DiscoverScreen(
+                state = discoverState,
+                localSmartMixes = smartMixes,
+                tasteSummary = tasteSummary,
+                currentPlayingKey = currentPlayingKey,
+                onEnsureInitialLoad = viewModel::ensureDiscoverLoaded,
+                onRefreshRadio = viewModel::refreshPersonalRadio,
+                onRefreshAll = viewModel::refreshDiscoverAll,
+                onSelectCategory = viewModel::selectDiscoverCategory,
+                onOpenPlaylist = viewModel::openDiscoverPlaylist,
+                onClosePlaylistDetail = viewModel::closeDiscoverPlaylist,
+                onImportPlaylistToBatch = viewModel::importDiscoverPlaylistToBatch,
+                onPlayRadioList = viewModel::playFromList,
+                onDownloadTrack = { viewModel.downloadTrack(it) },
+                onPlaySmartMix = viewModel::playSmartMix,
+                onPlayDiscoverItem = viewModel::playDiscoverItem,
+                onDownloadDiscoverItem = viewModel::downloadDiscoverItem,
+                bottomContentPadding = bottomContentPadding
+            )
+        }
 
         RootTab.SEARCH -> SearchScreen(
             searchState = searchState,

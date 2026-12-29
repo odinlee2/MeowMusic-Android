@@ -72,6 +72,9 @@ class PlaybackController(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     var onStreamTrackStarted: ((SongTrack) -> Unit)? = null
+    var onTrackPlayed: ((SongTrack) -> Unit)? = null
+    var onTrackCompleted: ((SongTrack) -> Unit)? = null
+    var onTrackSkipped: ((SongTrack) -> Unit)? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -129,6 +132,7 @@ class PlaybackController(
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val target = tracks[safeIdx]
+        onTrackPlayed?.invoke(target)
         _state.update {
             it.copy(
                 queue = tracks,
@@ -269,9 +273,12 @@ class PlaybackController(
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
     }
 
-    fun nextTrack(lyricMode: LyricMode = LyricMode.BOTH) {
+    fun nextTrack(lyricMode: LyricMode = LyricMode.BOTH, userInitiated: Boolean = true) {
         val st = _state.value
         if (st.queue.isEmpty()) return
+        if (userInitiated && st.currentTrack != null && st.positionMs < 20_000L && st.durationMs > 30_000L) {
+            onTrackSkipped?.invoke(st.currentTrack)
+        }
         val nextIdx = when (st.loopMode) {
             LoopMode.SHUFFLE -> if (st.queue.size > 1) (st.queue.indices - st.currentIndex).random() else 0
             else -> (st.currentIndex + 1) % st.queue.size
@@ -296,6 +303,7 @@ class PlaybackController(
 
     private fun handleTrackEnded() {
         val st = _state.value
+        st.currentTrack?.let { onTrackCompleted?.invoke(it) }
         if (st.queue.isEmpty()) return
         when (st.loopMode) {
             LoopMode.ONE -> {
@@ -307,7 +315,7 @@ class PlaybackController(
                     playTracks(st.queue, st.currentIndex + 1)
                 }
             }
-            LoopMode.ALL, LoopMode.SHUFFLE -> nextTrack()
+            LoopMode.ALL, LoopMode.SHUFFLE -> nextTrack(userInitiated = false)
         }
     }
 

@@ -29,11 +29,24 @@ data class DownloadHistoryEntry(
     val trackJson: String
 )
 
+data class PlayStatEntry(
+    val uniqueKey: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val source: SourceId,
+    val songId: String,
+    val playCount: Int,
+    val completedCount: Int,
+    val skipCount: Int,
+    val lastPlayedMs: Long
+)
+
 /**
  * Lightweight WAL-mode SQLite persistence for local tracks, resumable download tasks,
- * download deduplication history, and recent search queries.
+ * download deduplication history, recent search queries, favorites, and local listening taste stats.
  */
-class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusic.db", null, 1) {
+class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusic.db", null, 2) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -48,6 +61,9 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
 
     private val _favorites = MutableStateFlow<Set<String>>(emptySet())
     val favoritesFlow: StateFlow<Set<String>> = _favorites.asStateFlow()
+
+    private val _playStats = MutableStateFlow<List<PlayStatEntry>>(emptyList())
+    val playStatsFlow: StateFlow<List<PlayStatEntry>> = _playStats.asStateFlow()
 
     init {
         refreshAll()
@@ -111,15 +127,40 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
             )
             """.trimIndent()
         )
+        createPlayStatsTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    private fun createPlayStatsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS play_stats (
+                unique_key TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                song_id TEXT NOT NULL,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                completed_count INTEGER NOT NULL DEFAULT 0,
+                skip_count INTEGER NOT NULL DEFAULT 0,
+                last_played_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createPlayStatsTable(db)
+        }
+    }
 
     fun refreshAll() {
         _tasks.value = loadTasks()
         _history.value = loadHistory()
         _recentSearches.value = loadRecentSearches()
         _favorites.value = loadFavorites()
+        _playStats.value = loadPlayStats()
     }
 
     @Synchronized
@@ -286,10 +327,71 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
         return out
     }
 
+    @Synchronized
+    fun recordTrackPlayEvent(
+        track: SongTrack,
+        incrementPlay: Boolean = false,
+        incrementCompleted: Boolean = false,
+        incrementSkip: Boolean = false
+    ) {
+        val key = track.uniqueKey
+        var playCnt = 0
+        var compCnt = 0
+        var skipCnt = 0
+        readableDatabase.rawQuery(
+            "SELECT play_count, completed_count, skip_count FROM play_stats WHERE unique_key = ?",
+            arrayOf(key)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                playCnt = c.getInt(0)
+                compCnt = c.getInt(1)
+                skipCnt = c.getInt(2)
+            }
+        }
+        val cv = ContentValues().apply {
+            put("unique_key", key)
+            put("title", track.name)
+            put("artist", track.artist)
+            put("album", track.album)
+            put("source_id", track.source.id)
+            put("song_id", track.id)
+            put("play_count", playCnt + if (incrementPlay) 1 else 0)
+            put("completed_count", compCnt + if (incrementCompleted) 1 else 0)
+            put("skip_count", skipCnt + if (incrementSkip) 1 else 0)
+            put("last_played_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("play_stats", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        _playStats.value = loadPlayStats()
+    }
+
     private fun loadFavorites(): Set<String> {
         val out = mutableSetOf<String>()
         readableDatabase.rawQuery("SELECT unique_key FROM favorites", null).use { c ->
             while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
+    private fun loadPlayStats(): List<PlayStatEntry> {
+        val out = mutableListOf<PlayStatEntry>()
+        readableDatabase.rawQuery(
+            "SELECT unique_key, title, artist, album, source_id, song_id, play_count, completed_count, skip_count, last_played_ms FROM play_stats ORDER BY last_played_ms DESC LIMIT 300",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += PlayStatEntry(
+                    uniqueKey = c.getString(0),
+                    title = c.getString(1),
+                    artist = c.getString(2),
+                    album = c.getString(3),
+                    source = SourceId.fromId(c.getString(4)) ?: SourceId.KUWO,
+                    songId = c.getString(5),
+                    playCount = c.getInt(6),
+                    completedCount = c.getInt(7),
+                    skipCount = c.getInt(8),
+                    lastPlayedMs = c.getLong(9)
+                )
+            }
         }
         return out
     }
