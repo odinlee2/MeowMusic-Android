@@ -7,6 +7,7 @@ import com.lenomusic.android.LenoMusicApp
 import com.lenomusic.android.data.AppSettings
 import com.lenomusic.android.data.DownloadHistoryEntry
 import com.lenomusic.android.data.LibraryScanReport
+import com.lenomusic.android.data.StorageStatus
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.PlaybackUiState
 import com.lenomusic.engine.library.LibraryAudioItem
@@ -124,6 +125,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val playbackState: StateFlow<PlaybackUiState> = playback.state
     val audioPath: StateFlow<AudioPathSnapshot> = app.usbHiResAudioManager.snapshot
+    val storageStatus: StateFlow<StorageStatus> = repository.storageStatusFlow
     val localTracks: StateFlow<List<SongTrack>> = repository.localTracksFlow
     val trackLanguages: StateFlow<Map<String, TrackLanguage>> = repository.trackLanguagesFlow
     val downloadTasks: StateFlow<List<DownloadTaskItem>> = database.tasksFlow
@@ -775,6 +777,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearStreamCache() {
         app.streamCacheBridge.clearAll()
         _snackbarMessages.tryEmit("已清理边下边播临时缓存")
+    }
+
+    fun onStoragePermissionResume() {
+        val wasPublic = storageStatus.value.usingPublicMusicDir
+        viewModelScope.launch {
+            val migrated = repository.refreshStorageStatus(autoMigrateIfReady = true)
+            val nowPublic = storageStatus.value.usingPublicMusicDir
+            if (!wasPublic && nowPublic) {
+                val msg = if (migrated > 0) {
+                    "已开启公共音乐目录（卸载不丢歌），并自动迁移 $migrated 首旧曲目"
+                } else {
+                    "已开启公共音乐目录（Music/MeowMusic），以后卸载重装不丢歌"
+                }
+                _snackbarMessages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun migrateLegacyTracksNow() {
+        viewModelScope.launch {
+            if (!storageStatus.value.usingPublicMusicDir) {
+                _snackbarMessages.tryEmit("请先开启「所有文件访问权限」再迁移至公共音乐目录")
+                return@launch
+            }
+            val moved = repository.migrateLegacyTracksToPublicMusic()
+            _snackbarMessages.tryEmit(
+                if (moved > 0) "已安全迁移 $moved 首旧曲目到 Music/MeowMusic"
+                else "旧目录中没有需要迁移的音频文件"
+            )
+        }
     }
 
     val downloadsDirPath: String get() = repository.downloadsDir.absolutePath

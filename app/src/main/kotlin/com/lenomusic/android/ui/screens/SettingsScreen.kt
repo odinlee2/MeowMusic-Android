@@ -41,8 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lenomusic.android.data.AppSettings
+import com.lenomusic.android.data.StorageStatus
 import com.lenomusic.android.playback.AudioOutputMode
 import com.lenomusic.android.playback.AudioPathSnapshot
+import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.android.ui.theme.LenoTheme
 import com.lenomusic.engine.model.DownloadFolderMode
@@ -58,7 +60,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettings,
     audioPath: AudioPathSnapshot,
-    downloadsDirPath: String,
+    storageStatus: StorageStatus,
     onBack: () -> Unit,
     onToggleSource: (SourceId) -> Unit,
     onSetLimit: (Int) -> Unit,
@@ -81,6 +83,8 @@ fun SettingsScreen(
     onSetCurrentDeviceVolume: (Int) -> Unit,
     onSetSavedDeviceVolume: (String, Int) -> Unit,
     onRefreshUsbStatus: () -> Unit,
+    onRequestPublicStorageAccess: () -> Unit,
+    onMigrateLegacyTracks: () -> Unit,
     onClearStreamCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -532,10 +536,44 @@ fun SettingsScreen(
             // Section 4: Storage & About
             item {
                 SettingsGroup(title = "存储与外观") {
-                    Text("下载落盘目录", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "下载落盘目录",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetaBadge(
+                            text = if (storageStatus.usingPublicMusicDir) "公共目录 · 卸载不丢歌" else "私有目录 · 卸载会清空",
+                            highlighted = storageStatus.usingPublicMusicDir
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
-                    Text(downloadsDirPath, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                    Spacer(Modifier.height(12.dp))
+                    Text(storageStatus.activePath, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    Spacer(Modifier.height(10.dp))
+                    if (!storageStatus.usingPublicMusicDir) {
+                        OutlinedButton(
+                            onClick = onRequestPublicStorageAccess,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                        ) {
+                            Text("开启公共音乐目录（Music/MeowMusic）", color = colors.accentText)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    } else if (storageStatus.legacyFileCount > 0) {
+                        OutlinedButton(
+                            onClick = onMigrateLegacyTracks,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                        ) {
+                            Text("迁移旧目录歌曲到公共目录（${storageStatus.legacyFileCount} 首）", color = colors.accentText)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
                     OutlinedButton(
                         onClick = onClearStreamCache,
                         shape = RoundedCornerShape(10.dp),

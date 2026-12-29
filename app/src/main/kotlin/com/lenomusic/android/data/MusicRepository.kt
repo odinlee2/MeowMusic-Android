@@ -1,9 +1,14 @@
 package com.lenomusic.android.data
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import androidx.core.content.ContextCompat
 import com.lenomusic.android.playback.StreamCacheBridge
 import com.lenomusic.engine.dedupe.CompletedTrackRecord
 import com.lenomusic.engine.dedupe.DedupeHit
@@ -71,6 +76,14 @@ data class LibraryScanReport(
     val upgradableItems: List<LibraryAudioItem>
 )
 
+data class StorageStatus(
+    val usingPublicMusicDir: Boolean,
+    val activePath: String,
+    val publicPath: String,
+    val legacyPath: String,
+    val legacyFileCount: Int
+)
+
 /**
  * Central coordinator combining LenoMusic's multi-source search, concurrent Range downloader,
  * playlist link/file import & smart matcher, download deduper, local library health/dedupe/upgrade,
@@ -101,11 +114,61 @@ class MusicRepository(
     private val _trackLanguages = MutableStateFlow<Map<String, TrackLanguage>>(emptyMap())
     val trackLanguagesFlow: StateFlow<Map<String, TrackLanguage>> = _trackLanguages.asStateFlow()
 
-    val downloadsDir: File
+    val legacyPrivateDir: File
         get() {
             val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
-            return File(base, "LenoMusic").apply { mkdirs() }
+            return File(base, "LenoMusic")
         }
+
+    val publicMusicDir: File
+        get() = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+            "MeowMusic"
+        )
+
+    fun hasPublicMusicStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    val downloadsDir: File
+        get() {
+            if (hasPublicMusicStorageAccess()) {
+                val pub = publicMusicDir
+                if (pub.exists() || pub.mkdirs()) return pub
+            }
+            return legacyPrivateDir.apply { mkdirs() }
+        }
+
+    private val _storageStatus = MutableStateFlow(computeStorageStatus())
+    val storageStatusFlow: StateFlow<StorageStatus> = _storageStatus.asStateFlow()
+
+    private fun countLegacyAudioFiles(): Int {
+        val leg = legacyPrivateDir
+        if (!leg.exists()) return 0
+        return leg.walkTopDown()
+            .onEnter { sub -> sub == leg || !sub.name.startsWith('.') }
+            .count { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
+    }
+
+    private fun computeStorageStatus(): StorageStatus {
+        val pubOk = hasPublicMusicStorageAccess()
+        val pub = publicMusicDir
+        val leg = legacyPrivateDir
+        return StorageStatus(
+            usingPublicMusicDir = pubOk,
+            activePath = if (pubOk) pub.absolutePath else leg.absolutePath,
+            publicPath = pub.absolutePath,
+            legacyPath = leg.absolutePath,
+            legacyFileCount = countLegacyAudioFiles()
+        )
+    }
 
     init {
         scope.launch {
@@ -113,7 +176,124 @@ class MusicRepository(
                 workerSemaphore = Semaphore(s.downloadWorkers.coerceIn(1, 16))
             }
         }
+        scope.launch {
+            if (hasPublicMusicStorageAccess() && countLegacyAudioFiles() > 0) {
+                migrateLegacyTracksToPublicMusic()
+            } else {
+                _storageStatus.value = computeStorageStatus()
+                refreshLocalLibrary()
+            }
+        }
+    }
+
+    suspend fun refreshStorageStatus(autoMigrateIfReady: Boolean = true): Int = withContext(Dispatchers.IO) {
+        val prev = _storageStatus.value
+        val nowOk = hasPublicMusicStorageAccess()
+        var migrated = 0
+        if (autoMigrateIfReady && nowOk && countLegacyAudioFiles() > 0) {
+            migrated = migrateLegacyTracksToPublicMusic()
+        } else {
+            _storageStatus.value = computeStorageStatus()
+            if (prev.usingPublicMusicDir != nowOk) {
+                refreshLocalLibrary()
+            }
+        }
+        migrated
+    }
+
+    /**
+     * Safely migrates audio + sidecar (.lrc/.lrcx/.jpg/.png) files from legacy app-private
+     * `Android/data/.../LenoMusic` to persistent public `Music/MeowMusic`, preserving sub-folders
+     * so tracks survive app uninstalls and signature switches.
+     */
+    suspend fun migrateLegacyTracksToPublicMusic(): Int = withContext(Dispatchers.IO) {
+        if (!hasPublicMusicStorageAccess()) return@withContext 0
+        val leg = legacyPrivateDir
+        val pub = publicMusicDir.apply { mkdirs() }
+        if (!leg.exists() || !pub.exists()) {
+            _storageStatus.value = computeStorageStatus()
+            return@withContext 0
+        }
+        val legCanon = leg.canonicalPath
+        val audioFiles = leg.walkTopDown()
+            .onEnter { sub -> sub == leg || !sub.name.startsWith('.') }
+            .filter { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
+            .toList()
+
+        val scannedPaths = mutableListOf<String>()
+        var movedCount = 0
+        for (srcAudio in audioFiles) {
+            val relParent = runCatching {
+                srcAudio.parentFile?.canonicalPath?.removePrefix(legCanon)?.trimStart(File.separatorChar, '/')
+            }.getOrDefault("").orEmpty()
+            val targetDir = if (relParent.isBlank()) pub else File(pub, relParent).apply { mkdirs() }
+            val dstAudio = File(targetDir, srcAudio.name)
+
+            val audioOk = when {
+                dstAudio.exists() && dstAudio.length() == srcAudio.length() -> {
+                    srcAudio.delete()
+                    true
+                }
+                dstAudio.exists() -> {
+                    // Preserve both if different size
+                    val altName = "${srcAudio.nameWithoutExtension} (2).${srcAudio.extension}"
+                    val altDst = File(targetDir, altName)
+                    moveFileSafely(srcAudio, altDst)
+                }
+                else -> moveFileSafely(srcAudio, dstAudio)
+            }
+
+            if (audioOk) {
+                movedCount++
+                val finalDst = if (dstAudio.exists()) dstAudio else File(targetDir, "${srcAudio.nameWithoutExtension} (2).${srcAudio.extension}")
+                if (finalDst.exists()) scannedPaths += finalDst.absolutePath
+                val stem = srcAudio.nameWithoutExtension
+                val srcParent = srcAudio.parentFile
+                if (srcParent != null) {
+                    listOf("lrc", "lrcx", "jpg", "png").forEach { ext ->
+                        val srcSide = File(srcParent, "$stem.$ext")
+                        if (srcSide.exists()) {
+                            val dstSide = File(targetDir, "$stem.$ext")
+                            if (!dstSide.exists()) {
+                                moveFileSafely(srcSide, dstSide)
+                            } else {
+                                srcSide.delete()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prune empty legacy folders
+        leg.walkBottomUp().forEach { f ->
+            if (f.isDirectory && !f.name.startsWith('.') && f.canonicalPath != legCanon && f.listFiles().isNullOrEmpty()) {
+                f.delete()
+            }
+        }
+
+        if (scannedPaths.isNotEmpty()) {
+            runCatching {
+                MediaScannerConnection.scanFile(context, scannedPaths.toTypedArray(), null, null)
+            }
+        }
+        _storageStatus.value = computeStorageStatus()
         refreshLocalLibrary()
+        movedCount
+    }
+
+    private fun moveFileSafely(src: File, dst: File): Boolean {
+        if (src.renameTo(dst)) return true
+        return runCatching {
+            src.copyTo(dst, overwrite = false)
+            if (dst.exists() && dst.length() == src.length()) {
+                src.delete()
+                true
+            } else {
+                dst.delete()
+                false
+            }
+        }.getOrDefault(false)
     }
 
     fun search(keyword: String, sources: Set<SourceId>, limit: Int): Flow<SearchSnapshot> {
@@ -158,12 +338,21 @@ class MusicRepository(
         get() = File(context.cacheDir, "embedded_covers").apply { mkdirs() }
 
     private fun scanLocalAudioFiles(): List<SongTrack> {
-        val dir = downloadsDir
-        val files = dir.walkTopDown()
-            .onEnter { sub -> sub == dir || !sub.name.startsWith('.') }
-            .filter { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
+        val roots = buildList {
+            val pub = publicMusicDir
+            if (pub.exists() && pub.canRead()) add(pub)
+            val leg = legacyPrivateDir
+            if (leg.exists() && leg.canRead()) add(leg)
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+        val files = roots.flatMap { root ->
+            root.walkTopDown()
+                .onEnter { sub -> sub == root || !sub.name.startsWith('.') }
+                .filter { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
+                .toList()
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
             .sortedByDescending { it.lastModified() }
-            .toList()
+        val dir = downloadsDir
 
         // Index download history by outputPath and title+artist as cover/source fallback
         val historyEntries = database.historyFlow.value
@@ -594,6 +783,12 @@ class MusicRepository(
                 if (result.status == DownloadStatus.COMPLETED) {
                     database.recordHistory(result)
                     database.deleteTask(result.taskId)
+                    if (result.outputPath.isNotBlank()) {
+                        runCatching {
+                            MediaScannerConnection.scanFile(context, arrayOf(result.outputPath), null, null)
+                        }
+                    }
+                    _storageStatus.value = computeStorageStatus()
                     refreshLocalLibrary()
                 } else if (result.status == DownloadStatus.FAILED) {
                     database.recordHistory(result)

@@ -82,7 +82,10 @@ import com.lenomusic.engine.model.TrackLanguage
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LenoMusicRoot(viewModel: AppViewModel) {
+fun LenoMusicRoot(
+    viewModel: AppViewModel,
+    onRequestPublicStorageAccess: () -> Unit = {}
+) {
     val colors = LenoTheme.colors
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val libraryBackStack by viewModel.libraryBackStack.collectAsStateWithLifecycle()
@@ -93,6 +96,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val audioPath by viewModel.audioPath.collectAsStateWithLifecycle()
+    val storageStatus by viewModel.storageStatus.collectAsStateWithLifecycle()
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val trackLanguages by viewModel.trackLanguages.collectAsStateWithLifecycle()
     val tasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
@@ -193,6 +197,8 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                             localTracks = localTracks,
                             trackLanguages = trackLanguages,
                             favorites = favorites,
+                            storageStatus = storageStatus,
+                            onRequestPublicStorageAccess = onRequestPublicStorageAccess,
                             tasks = tasks,
                             history = history,
                             recentSearches = recentSearches,
@@ -298,6 +304,8 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                         localTracks = localTracks,
                         trackLanguages = trackLanguages,
                         favorites = favorites,
+                        storageStatus = storageStatus,
+                        onRequestPublicStorageAccess = onRequestPublicStorageAccess,
                         tasks = tasks,
                         history = history,
                         recentSearches = recentSearches,
@@ -348,7 +356,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
             SettingsScreen(
                 settings = settings,
                 audioPath = audioPath,
-                downloadsDirPath = viewModel.downloadsDirPath,
+                storageStatus = storageStatus,
                 onBack = viewModel::closeSettings,
                 onToggleSource = viewModel::toggleSource,
                 onSetLimit = viewModel::setLimitPerSource,
@@ -371,6 +379,8 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                 onSetCurrentDeviceVolume = viewModel::setCurrentDeviceVolume,
                 onSetSavedDeviceVolume = viewModel::setSavedVolumeForDevice,
                 onRefreshUsbStatus = viewModel::refreshUsbAudioStatus,
+                onRequestPublicStorageAccess = onRequestPublicStorageAccess,
+                onMigrateLegacyTracks = viewModel::migrateLegacyTracksNow,
                 onClearStreamCache = viewModel::clearStreamCache
             )
         }
@@ -504,6 +514,8 @@ private fun TabContentHost(
     localTracks: List<SongTrack>,
     trackLanguages: Map<String, TrackLanguage>,
     favorites: Set<String>,
+    storageStatus: com.lenomusic.android.data.StorageStatus,
+    onRequestPublicStorageAccess: () -> Unit,
     tasks: List<com.lenomusic.engine.model.DownloadTaskItem>,
     history: List<com.lenomusic.android.data.DownloadHistoryEntry>,
     recentSearches: List<String>,
@@ -519,6 +531,7 @@ private fun TabContentHost(
             localTracks = localTracks,
             trackLanguages = trackLanguages,
             favorites = favorites,
+            storageStatus = storageStatus,
             currentPlayingKey = currentPlayingKey,
             onNavigate = viewModel::navigateLibrary,
             onPopBack = { viewModel.popLibraryBack() },
@@ -529,6 +542,7 @@ private fun TabContentHost(
             },
             onRefresh = viewModel::refreshLocalLibrary,
             onOpenSettings = viewModel::openSettings,
+            onRequestPublicStorageAccess = onRequestPublicStorageAccess,
             onGoToSearch = { viewModel.selectTab(RootTab.SEARCH) },
             onInspectTrack = viewModel::openTrackDetails,
             bottomContentPadding = bottomContentPadding

@@ -55,6 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.lenomusic.android.data.StorageStatus
 import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.components.SongRowItem
 import com.lenomusic.android.ui.state.LibraryRoute
@@ -79,6 +80,7 @@ fun LibraryScreen(
     localTracks: List<SongTrack>,
     trackLanguages: Map<String, TrackLanguage>,
     favorites: Set<String>,
+    storageStatus: StorageStatus,
     currentPlayingKey: String?,
     onNavigate: (LibraryRoute) -> Unit,
     onPopBack: () -> Unit,
@@ -86,6 +88,7 @@ fun LibraryScreen(
     onPlayAll: (List<SongTrack>, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRequestPublicStorageAccess: () -> Unit,
     onGoToSearch: () -> Unit,
     onInspectTrack: (SongTrack) -> Unit,
     bottomContentPadding: PaddingValues,
@@ -106,10 +109,12 @@ fun LibraryScreen(
             favoriteCount = favoriteTracks.size,
             losslessCount = losslessTracks.size,
             albums = albums,
+            storageStatus = storageStatus,
             onNavigate = onNavigate,
             onPlayTrack = onPlayTrack,
             onRefresh = onRefresh,
             onOpenSettings = onOpenSettings,
+            onRequestPublicStorageAccess = onRequestPublicStorageAccess,
             onGoToSearch = onGoToSearch,
             bottomContentPadding = bottomContentPadding,
             modifier = modifier
@@ -238,10 +243,12 @@ private fun LibraryHomeView(
     favoriteCount: Int,
     losslessCount: Int,
     albums: List<AlbumGroup>,
+    storageStatus: StorageStatus,
     onNavigate: (LibraryRoute) -> Unit,
     onPlayTrack: (List<SongTrack>, Int) -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRequestPublicStorageAccess: () -> Unit,
     onGoToSearch: () -> Unit,
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -273,6 +280,47 @@ private fun LibraryHomeView(
                 }
                 IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.Settings, contentDescription = "设置", tint = colors.textPrimary)
+                }
+            }
+        }
+
+        if (!storageStatus.usingPublicMusicDir) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(LenoRadii.card),
+                    color = colors.accentText.copy(alpha = 0.10f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "开启公共音乐目录，卸载不丢歌",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "授权后下载将存入 内部存储/Music/MeowMusic，并自动迁移已有曲目",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Button(
+                            onClick = onRequestPublicStorageAccess,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill, contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("去开启", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
         }
