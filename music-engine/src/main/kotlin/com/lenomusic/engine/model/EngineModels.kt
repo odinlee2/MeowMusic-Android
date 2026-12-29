@@ -157,6 +157,18 @@ data class SearchSnapshot(
 }
 
 @Serializable
+enum class FileConflictPolicy(val id: String, val label: String) {
+    RENAME("rename", "自动改名 (2)"),
+    SKIP("skip", "跳过已存在"),
+    OVERWRITE("overwrite", "覆盖旧文件");
+
+    companion object {
+        fun fromId(raw: String): FileConflictPolicy =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: RENAME
+    }
+}
+
+@Serializable
 data class DownloadOptions(
     val downloadLyric: Boolean = true,
     val lyricOnly: Boolean = false,
@@ -164,7 +176,12 @@ data class DownloadOptions(
     val saveCoverFile: Boolean = false,
     val embedTags: Boolean = true,
     val nameOrder: NameOrder = NameOrder.NAME_ARTIST,
-    val folderMode: DownloadFolderMode = DownloadFolderMode.BY_ARTIST_ALBUM
+    val folderMode: DownloadFolderMode = DownloadFolderMode.BY_ARTIST_ALBUM,
+    val conflictPolicy: FileConflictPolicy = FileConflictPolicy.RENAME,
+    val nameTemplate: String = "",
+    val pathTemplate: String = "",
+    val playlistName: String = "",
+    val trackNumber: Int = 0
 )
 
 @Serializable
@@ -230,6 +247,10 @@ object FormatUtils {
     private val ILLEGAL_FILE_CHARS = Regex("""[\\/:*?"<>|]""")
     private val PLAYABLE_EXTS = setOf("mp3", "flac", "m4a", "ogg", "wav", "ape")
 
+    const val MIN_COVER_BYTES = 400
+    const val MAX_EMBED_COVER_BYTES = 1_500_000
+    const val MIN_AUDIO_DOWNLOAD_BYTES = 32_768L
+
     fun sanitizeFileName(raw: String): String =
         raw.replace(ILLEGAL_FILE_CHARS, "_").trim()
 
@@ -291,6 +312,50 @@ object FormatUtils {
         val tail = header.substringAfter('/', "").trim()
         if (tail.isEmpty() || tail == "*") return -1L
         return tail.toLongOrNull() ?: -1L
+    }
+
+    /**
+     * Port of LenoMusic dl_engine.leno `rangestart`: extracts start byte offset from
+     * `Content-Range: bytes 0-1048575/26012257`, returning -1 if absent or malformed.
+     */
+    fun parseContentRangeStart(header: String?): Long {
+        if (header.isNullOrBlank()) return -1L
+        var s = header.trim()
+        if (s.startsWith("bytes ", ignoreCase = true)) {
+            s = s.substring(6).trim()
+        }
+        val dash = s.indexOf('-')
+        if (dash <= 0) return -1L
+        val head = s.substring(0, dash).trim()
+        if (head.isEmpty() || !head.all { it in '0'..'9' }) return -1L
+        return head.toLongOrNull() ?: -1L
+    }
+
+    /**
+     * Port of LenoMusic dl_engine.leno `cover_ok` (issue #37):
+     * Requires >= 400 bytes and genuine JPEG (`FF D8 FF`) or PNG (`89 50 4E 47`) magic header.
+     */
+    fun isValidCoverImage(bytes: ByteArray): Boolean {
+        if (bytes.size < MIN_COVER_BYTES) return false
+        val isJpeg = bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        val isPng = bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        return isJpeg || isPng
+    }
+
+    /**
+     * Port of LenoMusic dl_engine.leno `trial_clip`:
+     * Detects 30s/60s trial previews whose byte size is far below real full-song bitrates.
+     */
+    fun isTrialClip(durationSec: Int, sizeBytes: Long, ext: String): Boolean {
+        if (durationSec < 60 || sizeBytes <= 0L) return false
+        val e = ext.lowercase()
+        val minBytesPerSec = if (e == "flac" || e == "wav" || e == "ape") 20_000L else 5_500L
+        return sizeBytes < durationSec.toLong() * minBytesPerSec
     }
 
     fun isAudioHeaderValid(head: ByteArray, requireFlac: Boolean): Boolean {

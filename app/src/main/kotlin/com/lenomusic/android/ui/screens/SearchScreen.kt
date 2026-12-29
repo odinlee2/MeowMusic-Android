@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
@@ -107,6 +108,7 @@ fun SearchScreen(
     onPlayTrack: (List<SongTrack>, Int) -> Unit,
     onDownloadTrack: (SongTrack) -> Unit,
     onInspectTrack: (SongTrack) -> Unit,
+    onOpenPlaylistImport: () -> Unit,
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
@@ -148,6 +150,18 @@ fun SearchScreen(
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
+                    TextButton(
+                        onClick = onOpenPlaylistImport,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "导入歌单",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.accentText
+                        )
+                    }
                     if (visibleTracks.isNotEmpty() && viewMode == SearchViewMode.TRACKS) {
                         TextButton(
                             onClick = { onToggleMultiSelect(null) },

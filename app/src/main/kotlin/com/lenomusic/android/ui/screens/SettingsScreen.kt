@@ -46,9 +46,11 @@ import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.android.ui.theme.LenoTheme
 import com.lenomusic.engine.model.DownloadFolderMode
+import com.lenomusic.engine.model.FileConflictPolicy
 import com.lenomusic.engine.model.LyricMode
 import com.lenomusic.engine.model.NameOrder
 import com.lenomusic.engine.model.SourceId
+import com.lenomusic.engine.template.NameTemplateEngine
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -67,6 +69,10 @@ fun SettingsScreen(
     onSetEmbedTags: (Boolean) -> Unit,
     onSetNameOrder: (NameOrder) -> Unit,
     onSetFolderMode: (DownloadFolderMode) -> Unit,
+    onSetConflictPolicy: (FileConflictPolicy) -> Unit,
+    onSetNameTemplate: (String) -> Unit,
+    onSetPathTemplate: (String) -> Unit,
+    onSetDedupeBeforeDownload: (Boolean) -> Unit,
     onSetKeepStreamCache: (Boolean) -> Unit,
     onSetUsbDirectBypass: (Boolean) -> Unit,
     onSetFixedDigitalVolume: (Boolean) -> Unit,
@@ -369,6 +375,94 @@ fun SettingsScreen(
                     }
 
                     Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+                    Spacer(Modifier.height(12.dp))
+
+                    Text("同名文件冲突策略", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        FileConflictPolicy.entries.forEachIndexed { idx, policy ->
+                            SegmentedButton(
+                                selected = settings.conflictPolicy == policy,
+                                onClick = { onSetConflictPolicy(policy) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, FileConflictPolicy.entries.size),
+                                label = { Text(policy.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+                    Spacer(Modifier.height(12.dp))
+
+                    val sampleCtx = mapOf(
+                        "title" to "晴天",
+                        "artist" to "周杰伦",
+                        "artists" to "周杰伦",
+                        "album" to "叶惠美",
+                        "platform" to "QQ音乐",
+                        "quality" to "FLAC",
+                        "playlist" to "华语精选",
+                        "track" to "3"
+                    )
+                    val previewName = NameTemplateEngine.renderFileName(
+                        settings.nameTemplate,
+                        sampleCtx,
+                        if (settings.nameOrder == NameOrder.ARTIST_NAME) "周杰伦 - 晴天" else "晴天 - 周杰伦"
+                    )
+                    val previewDir = NameTemplateEngine.renderSubdir(settings.pathTemplate, sampleCtx)
+                    val previewPath = if (previewDir.isNotEmpty()) "$previewDir/$previewName.flac" else "$previewName.flac"
+
+                    Text("文件名与目录模板（LenoMusic PR #41）", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Spacer(Modifier.height(4.dp))
+                    Text("预览：$previewPath", style = MaterialTheme.typography.labelSmall, color = colors.accentText)
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        NameTemplateEngine.NAME_PRESETS.forEach { preset ->
+                            val selected = settings.nameTemplate == preset.template
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetNameTemplate(preset.template) },
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        NameTemplateEngine.PATH_PRESETS.forEach { preset ->
+                            val selected = settings.pathTemplate == preset.template &&
+                                (preset.id != "flat" || settings.pathTemplate.isEmpty())
+                            if (preset.id != "flat") {
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSetPathTemplate(preset.template) },
+                                    leadingIcon = if (selected) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    label = { Text("目录:${preset.label}", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "下载前智能去重（精确 ID + 歌名相似度）",
+                        subtitle = "已存在于本地曲库的同版本歌曲自动跳过，避免重复下载",
+                        checked = settings.dedupeBeforeDownload,
+                        onCheckedChange = onSetDedupeBeforeDownload
+                    )
                     HorizontalDivider(color = colors.hairline)
 
                     SwitchRow(

@@ -3,7 +3,11 @@ package com.lenomusic.android
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.BitPerfectMatcher
 import com.lenomusic.android.playback.MixerCandidate
+import com.lenomusic.android.playback.StreamCacheBridge
+import com.lenomusic.engine.model.SongTrack
+import com.lenomusic.engine.model.SourceId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 
@@ -48,5 +52,18 @@ class BitPerfectMatcherTest {
         assertEquals(4, AudioPathSnapshot.percentToStreamIndex(25, 15))
         assertEquals(27, AudioPathSnapshot.streamIndexToPercent(4, 15))
         assertEquals("USB 小尾巴 · iBasso Macaron", AudioPathSnapshot.routeDisplayName("usb:iBasso Macaron"))
+    }
+
+    @Test
+    fun streamCachePreviewKeysIsolateSameNameAcrossSourcesVersionsAndSizes() {
+        val liveQq = SongTrack(id = "a", name = "同名", artist = "甲/乙", album = "现场", ext = "flac", sizeBytes = 3000L, source = SourceId.QQ)
+        val studioQq = SongTrack(id = "b", name = "同名", artist = "甲/乙", album = "专辑", ext = "flac", sizeBytes = 5000L, source = SourceId.QQ)
+        val studioNe = SongTrack(id = "b", name = "同名", artist = "甲/乙", album = "专辑", ext = "flac", sizeBytes = 5000L, source = SourceId.NETEASE)
+        val k1 = StreamCacheBridge.computePreviewKey(liveQq)
+        val k2 = StreamCacheBridge.computePreviewKey(studioQq)
+        val k3 = StreamCacheBridge.computePreviewKey(studioNe)
+        assertNotEquals(k1, k2)
+        assertNotEquals(k2, k3)
+        assertNotEquals(k1, k3)
     }
 }

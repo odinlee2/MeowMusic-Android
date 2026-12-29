@@ -5,7 +5,17 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
 import com.lenomusic.android.playback.StreamCacheBridge
+import com.lenomusic.engine.dedupe.CompletedTrackRecord
+import com.lenomusic.engine.dedupe.DedupeHit
+import com.lenomusic.engine.dedupe.DownloadDeduper
+import com.lenomusic.engine.dedupe.HistoryDedupeIndex
 import com.lenomusic.engine.download.RangeDownloadEngine
+import com.lenomusic.engine.library.AudioQualityRank
+import com.lenomusic.engine.library.DuplicateGroup
+import com.lenomusic.engine.library.LibraryAudioItem
+import com.lenomusic.engine.library.LibraryHealthIssue
+import com.lenomusic.engine.library.LibraryMaintenanceEngine
+import com.lenomusic.engine.library.UpgradeResult
 import com.lenomusic.engine.lyric.LyricFetcher
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadOptions
@@ -20,6 +30,13 @@ import com.lenomusic.engine.model.SourceId
 import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.TrackLanguage
 import com.lenomusic.engine.net.EngineHttpClient
+import com.lenomusic.engine.playlist.ImportTrackItem
+import com.lenomusic.engine.playlist.MatchCandidate
+import com.lenomusic.engine.playlist.PlaylistLinkFetcher
+import com.lenomusic.engine.playlist.PlaylistLinkResult
+import com.lenomusic.engine.playlist.PlaylistListParser
+import com.lenomusic.engine.playlist.PlaylistMatchProgress
+import com.lenomusic.engine.playlist.PlaylistMatcher
 import com.lenomusic.engine.search.TwoStageSearchEngine
 import com.lenomusic.engine.tag.AudioTagPayload
 import com.lenomusic.engine.tag.AudioTagWriter
@@ -40,9 +57,22 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+data class BatchEnqueueReport(
+    val enqueuedCount: Int,
+    val skippedDuplicateCount: Int
+)
+
+data class LibraryScanReport(
+    val items: List<LibraryAudioItem>,
+    val duplicateGroups: List<DuplicateGroup>,
+    val healthIssues: List<LibraryHealthIssue>,
+    val upgradableItems: List<LibraryAudioItem>
+)
+
 /**
  * Central coordinator combining LenoMusic's multi-source search, concurrent Range downloader,
- * local library scanner, batch rename, and lyric/tag repair utilities.
+ * playlist link/file import & smart matcher, download deduper, local library health/dedupe/upgrade,
+ * batch rename, and lyric/tag repair utilities.
  */
 class MusicRepository(
     private val context: Context,
@@ -55,6 +85,7 @@ class MusicRepository(
     val lyricFetcher = LyricFetcher(http)
     private val searchEngine = TwoStageSearchEngine(http)
     private val downloadEngine = RangeDownloadEngine(http, lyricFetcher)
+    private val playlistMatcher = PlaylistMatcher(http)
 
     private val runningJobs = ConcurrentHashMap<String, Job>()
     private val pausedFlags = ConcurrentHashMap<String, Boolean>()
@@ -112,7 +143,8 @@ class MusicRepository(
     private fun scanLocalAudioFiles(): List<SongTrack> {
         val dir = downloadsDir
         val files = dir.walkTopDown()
-            .filter { it.isFile && FormatUtils.isPlayableFormat(it.extension) }
+            .onEnter { sub -> sub == dir || !sub.name.startsWith('.') }
+            .filter { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
             .sortedByDescending { it.lastModified() }
             .toList()
 
@@ -193,12 +225,110 @@ class MusicRepository(
         }
     }
 
-    fun enqueueDownload(track: SongTrack, optionsOverride: DownloadOptions? = null) {
+    fun buildDedupeIndex(): HistoryDedupeIndex {
+        val records = mutableListOf<CompletedTrackRecord>()
+        database.historyFlow.value
+            .filter { it.status == DownloadStatus.COMPLETED && it.outputPath.isNotBlank() }
+            .forEach { h ->
+                val rawId = h.uniqueKey.substringAfter(':', "")
+                records += CompletedTrackRecord(
+                    title = h.title,
+                    artist = h.artist,
+                    sourceId = h.source.id,
+                    songId = rawId,
+                    filePath = h.outputPath
+                )
+            }
+        _localTracks.value.forEach { t ->
+            if (t.localPath.isNotBlank()) {
+                records += CompletedTrackRecord(
+                    title = t.name,
+                    artist = t.artist,
+                    sourceId = t.source.id,
+                    songId = t.id,
+                    filePath = t.localPath
+                )
+            }
+        }
+        return DownloadDeduper.buildIndex(records, verifyFileExists = true)
+    }
+
+    suspend fun enqueueDownloadChecked(
+        track: SongTrack,
+        optionsOverride: DownloadOptions? = null,
+        forceRedownload: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cfg = settings.settingsFlow.first()
+        val opts = optionsOverride ?: cfg.toDownloadOptions()
+        if (!forceRedownload && !opts.lyricOnly && cfg.dedupeBeforeDownload) {
+            val hit = DownloadDeduper.checkHit(
+                index = buildDedupeIndex(),
+                title = track.name,
+                artist = track.artist,
+                sourceId = track.source.id,
+                songId = track.id
+            )
+            if (hit != DedupeHit.NONE) return@withContext false
+        }
+        val taskId = UUID.randomUUID().toString()
+        val item = DownloadTaskItem(
+            taskId = taskId,
+            track = track,
+            options = opts,
+            status = DownloadStatus.QUEUED,
+            totalBytes = track.sizeBytes
+        )
+        database.upsertTask(item)
+        launchDownloadWorker(item)
+        true
+    }
+
+    fun enqueueDownload(
+        track: SongTrack,
+        optionsOverride: DownloadOptions? = null,
+        forceRedownload: Boolean = false
+    ) {
         scope.launch {
-            val opts = optionsOverride ?: settings.settingsFlow.first().toDownloadOptions()
-            val taskId = UUID.randomUUID().toString()
+            enqueueDownloadChecked(track, optionsOverride, forceRedownload)
+        }
+    }
+
+    suspend fun enqueueBatchChecked(
+        tracks: List<SongTrack>,
+        lyricOnly: Boolean = false,
+        folderModeOverride: DownloadFolderMode? = null,
+        playlistName: String = "",
+        forceRedownload: Boolean = false
+    ): BatchEnqueueReport = withContext(Dispatchers.IO) {
+        val cfg = settings.settingsFlow.first()
+        val dedupeIdx = if (!forceRedownload && !lyricOnly && cfg.dedupeBeforeDownload) {
+            buildDedupeIndex()
+        } else null
+
+        var enqueued = 0
+        var skipped = 0
+        tracks.forEachIndexed { idx, track ->
+            if (dedupeIdx != null) {
+                val hit = DownloadDeduper.checkHit(
+                    index = dedupeIdx,
+                    title = track.name,
+                    artist = track.artist,
+                    sourceId = track.source.id,
+                    songId = track.id
+                )
+                if (hit != DedupeHit.NONE) {
+                    skipped++
+                    return@forEachIndexed
+                }
+            }
+            val opts = cfg.toDownloadOptions(
+                lyricOnly = lyricOnly,
+                folderModeOverride = folderModeOverride,
+                playlistName = playlistName,
+                trackNumber = if (playlistName.isNotBlank()) idx + 1 else 0
+            )
             val item = DownloadTaskItem(
-                taskId = taskId,
+                taskId = UUID.randomUUID().toString(),
                 track = track,
                 options = opts,
                 status = DownloadStatus.QUEUED,
@@ -206,7 +336,9 @@ class MusicRepository(
             )
             database.upsertTask(item)
             launchDownloadWorker(item)
+            enqueued++
         }
+        BatchEnqueueReport(enqueuedCount = enqueued, skippedDuplicateCount = skipped)
     }
 
     fun enqueueBatch(
@@ -215,23 +347,173 @@ class MusicRepository(
         folderModeOverride: DownloadFolderMode? = null
     ) {
         scope.launch {
-            val opts = settings.settingsFlow.first().toDownloadOptions(
-                lyricOnly = lyricOnly,
-                folderModeOverride = folderModeOverride
-            )
-            for (track in tracks) {
-                val item = DownloadTaskItem(
-                    taskId = UUID.randomUUID().toString(),
-                    track = track,
-                    options = opts,
-                    status = DownloadStatus.QUEUED,
-                    totalBytes = track.sizeBytes
-                )
-                database.upsertTask(item)
-                launchDownloadWorker(item)
-            }
+            enqueueBatchChecked(tracks, lyricOnly, folderModeOverride)
         }
     }
+
+    /**
+     * Port of LenoMusic 110a3c5: retry a failed/existing history item using another enabled source.
+     */
+    suspend fun retryHistoryWithOtherSource(
+        entry: DownloadHistoryEntry,
+        enabledSources: Set<SourceId>
+    ): SongTrack? = withContext(Dispatchers.IO) {
+        val altSources = enabledSources.filter { it != entry.source }.ifEmpty { enabledSources.toList() }
+        if (altSources.isEmpty()) return@withContext null
+        val item = ImportTrackItem(
+            title = entry.title,
+            artist = entry.artist,
+            album = entry.album
+        )
+        val matched = playlistMatcher.matchSingleItem(
+            item = item,
+            sources = altSources,
+            limitPerSource = 6,
+            dedupeIndex = null
+        )
+        val best = matched.selectedCandidate?.track ?: return@withContext null
+        enqueueDownloadChecked(best, forceRedownload = true)
+        best
+    }
+
+    // ==================== Playlist Import (Port of LenoMusic PR #41) ====================
+
+    suspend fun parsePlaylistInput(rawText: String, filename: String = ""): PlaylistLinkResult =
+        withContext(Dispatchers.IO) {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) {
+                return@withContext PlaylistLinkResult(ok = false, error = "请粘贴公开歌单链接，或 CSV / M3U / TXT 曲目清单")
+            }
+            if (PlaylistLinkFetcher.extractUrls(trimmed).isNotEmpty()) {
+                val res = PlaylistLinkFetcher.fetch(http, trimmed)
+                return@withContext if (res.ok) {
+                    res.copy(items = PlaylistListParser.dedupe(res.items))
+                } else res
+            }
+            val parsed = PlaylistListParser.dedupe(PlaylistListParser.parseText(trimmed, filename))
+            if (parsed.isEmpty()) {
+                PlaylistLinkResult(ok = false, error = "未能解析出任何曲目，请检查链接或文本格式（如：晴天 - 周杰伦）")
+            } else {
+                val pname = parsed.firstOrNull { it.playlistName.isNotBlank() }?.playlistName.orEmpty()
+                PlaylistLinkResult(ok = true, name = pname, platform = "text", items = parsed)
+            }
+        }
+
+    fun matchImportedPlaylist(
+        items: List<ImportTrackItem>,
+        sources: List<SourceId>,
+        limitPerSource: Int = 8
+    ): Flow<PlaylistMatchProgress> =
+        playlistMatcher.matchPlaylist(
+            items = items,
+            sources = sources,
+            limitPerSource = limitPerSource,
+            dedupeIndex = buildDedupeIndex()
+        )
+
+    // ==================== Library Health, Dedupe & Safe Quality Upgrade ====================
+
+    private fun probeDurationAndSampleRate(file: File): Pair<Int, Int> {
+        var dur = 0
+        var sr = 0
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.let { dur = (it / 1000L).toInt() }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)
+                        ?.toIntOrNull()?.let { sr = it }
+                }
+            } finally {
+                retriever.release()
+            }
+        }
+        return dur to sr
+    }
+
+    suspend fun scanLibraryReport(): LibraryScanReport = withContext(Dispatchers.IO) {
+        val root = downloadsDir
+        val files = LibraryMaintenanceEngine.collectAudioFiles(root)
+        val rawItems = files.map { f ->
+            val (dur, sr) = probeDurationAndSampleRate(f)
+            LibraryMaintenanceEngine.buildItemFromFile(
+                file = f,
+                durationSec = dur,
+                sampleRateOverride = sr
+            )
+        }
+        val marked = LibraryMaintenanceEngine.groupAndMarkKeeps(rawItems)
+        val historyEntries = database.historyFlow.value
+        val histPaths = historyEntries.mapNotNull { it.outputPath.takeIf(String::isNotBlank) }.toSet()
+        val histNameSizes = historyEntries.mapNotNull { h ->
+            val bn = File(h.outputPath).name
+            if (bn.isNotBlank() && h.sizeBytes > 0L) "$bn|${h.sizeBytes}" else null
+        }.toSet()
+
+        val dupGroups = LibraryMaintenanceEngine.extractDuplicateGroups(marked)
+        val issues = LibraryMaintenanceEngine.runHealthCheck(marked, histPaths, histNameSizes)
+        val upgradable = marked.filter {
+            it.rank != AudioQualityRank.UNKNOWN && it.rank.level < AudioQualityRank.LOSSLESS.level
+        }
+        LibraryScanReport(
+            items = marked,
+            duplicateGroups = dupGroups,
+            healthIssues = issues,
+            upgradableItems = upgradable
+        )
+    }
+
+    suspend fun recycleDuplicateFiles(paths: List<String>): Int = withContext(Dispatchers.IO) {
+        val root = downloadsDir
+        var moved = 0
+        for (p in paths) {
+            val f = File(p)
+            if (LibraryMaintenanceEngine.moveToRecycle(root, f) != null) {
+                moved++
+            }
+        }
+        if (moved > 0) refreshLocalLibrary()
+        moved
+    }
+
+    suspend fun findUpgradeForItem(item: LibraryAudioItem, sources: Set<SourceId>): MatchCandidate? =
+        withContext(Dispatchers.IO) {
+            LibraryMaintenanceEngine.findUpgradeCandidate(http, item, sources.toList())
+        }
+
+    suspend fun upgradeLibraryItem(item: LibraryAudioItem, candidate: MatchCandidate): UpgradeResult =
+        withContext(Dispatchers.IO) {
+            val cfg = settings.settingsFlow.first()
+            val res = LibraryMaintenanceEngine.upgradeTrackSafely(
+                downloadEngine = downloadEngine,
+                rootDir = downloadsDir,
+                item = item,
+                candidate = candidate,
+                options = cfg.toDownloadOptions(),
+                probeDurationSec = { f -> probeDurationAndSampleRate(f).first }
+            )
+            if (res.ok) {
+                val upgradedTrack = candidate.track.copy(
+                    localPath = res.newPath,
+                    sizeBytes = File(res.newPath).length(),
+                    ext = File(res.newPath).extension.lowercase()
+                )
+                database.recordHistory(
+                    DownloadTaskItem(
+                        taskId = "upg_${UUID.randomUUID()}",
+                        track = upgradedTrack,
+                        status = DownloadStatus.COMPLETED,
+                        downloadedBytes = upgradedTrack.sizeBytes,
+                        totalBytes = upgradedTrack.sizeBytes,
+                        outputPath = res.newPath
+                    )
+                )
+                refreshLocalLibrary()
+            }
+            res
+        }
 
     fun pauseTask(taskId: String) {
         pausedFlags[taskId] = true
@@ -394,9 +676,13 @@ class MusicRepository(
             }
         }
 
-        // Prune empty sub-folders left behind after re-organization
+        // Prune empty sub-folders left behind after re-organization (never touch hidden .recycle/.upgrade)
         root.walkBottomUp().forEach { f ->
-            if (f.isDirectory && f.canonicalPath != root.canonicalPath && f.listFiles().isNullOrEmpty()) {
+            if (f.isDirectory &&
+                !f.name.startsWith('.') &&
+                f.canonicalPath != root.canonicalPath &&
+                f.listFiles().isNullOrEmpty()
+            ) {
                 f.delete()
             }
         }
@@ -406,15 +692,16 @@ class MusicRepository(
     }
 
     suspend fun organizeAndEmbedMissingLyrics(): Int = withContext(Dispatchers.IO) {
-        val currentSettings = settings.settingsFlow.first()
         var updated = 0
         for (t in _localTracks.value) {
             val audio = File(t.localPath)
             if (!audio.exists()) continue
             val lrcFile = File(audio.parentFile, "${audio.nameWithoutExtension}.lrc")
-            val coverFile = File(audio.parentFile, "${audio.nameWithoutExtension}.jpg")
+            val coverFile = File(audio.parentFile, "${audio.nameWithoutExtension}.jpg").takeIf { it.exists() }
+                ?: File(audio.parentFile, "${audio.nameWithoutExtension}.png").takeIf { it.exists() }
             val lrcText = if (lrcFile.exists()) runCatching { lrcFile.readText(Charsets.UTF_8) }.getOrDefault("") else ""
-            val covBytes = if (coverFile.exists()) runCatching { coverFile.readBytes() }.getOrNull() else null
+            val covBytes = coverFile?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+                ?.takeIf { FormatUtils.isValidCoverImage(it) && it.size <= FormatUtils.MAX_EMBED_COVER_BYTES }
             if (lrcText.isNotBlank() || covBytes != null) {
                 val ok = AudioTagWriter.writeTags(
                     audio,

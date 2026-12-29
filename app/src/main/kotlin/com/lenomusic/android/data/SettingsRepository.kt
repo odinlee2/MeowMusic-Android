@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadOptions
+import com.lenomusic.engine.model.FileConflictPolicy
 import com.lenomusic.engine.model.LoopMode
 import com.lenomusic.engine.model.LyricMode
 import com.lenomusic.engine.model.NameOrder
@@ -31,6 +32,10 @@ data class AppSettings(
     val embedTags: Boolean = true,
     val nameOrder: NameOrder = NameOrder.NAME_ARTIST,
     val folderMode: DownloadFolderMode = DownloadFolderMode.BY_ARTIST_ALBUM,
+    val conflictPolicy: FileConflictPolicy = FileConflictPolicy.RENAME,
+    val nameTemplate: String = "",
+    val pathTemplate: String = "",
+    val dedupeBeforeDownload: Boolean = true,
     val keepStreamCacheAsDownload: Boolean = false,
     val loopMode: LoopMode = LoopMode.ALL,
     val usbDirectBypass: Boolean = true,
@@ -40,7 +45,9 @@ data class AppSettings(
 ) {
     fun toDownloadOptions(
         lyricOnly: Boolean = false,
-        folderModeOverride: DownloadFolderMode? = null
+        folderModeOverride: DownloadFolderMode? = null,
+        playlistName: String = "",
+        trackNumber: Int = 0
     ): DownloadOptions = DownloadOptions(
         downloadLyric = downloadLyricByDefault,
         lyricOnly = lyricOnly,
@@ -48,7 +55,12 @@ data class AppSettings(
         saveCoverFile = saveCoverFile,
         embedTags = embedTags,
         nameOrder = nameOrder,
-        folderMode = folderModeOverride ?: folderMode
+        folderMode = folderModeOverride ?: folderMode,
+        conflictPolicy = conflictPolicy,
+        nameTemplate = nameTemplate,
+        pathTemplate = pathTemplate,
+        playlistName = playlistName,
+        trackNumber = trackNumber
     )
 }
 
@@ -65,6 +77,10 @@ class SettingsRepository(private val context: Context) {
         val EMBED_TAGS = booleanPreferencesKey("embed_tags")
         val NAME_ORDER = stringPreferencesKey("name_order")
         val FOLDER_MODE = stringPreferencesKey("folder_mode")
+        val CONFLICT_POLICY = stringPreferencesKey("conflict_policy")
+        val NAME_TEMPLATE = stringPreferencesKey("name_template")
+        val PATH_TEMPLATE = stringPreferencesKey("path_template")
+        val DEDUPE_BEFORE_DL = booleanPreferencesKey("dedupe_before_download")
         val KEEP_STREAM = booleanPreferencesKey("keep_stream_as_download")
         val LOOP_MODE = intPreferencesKey("loop_mode")
         val USB_DIRECT_BYPASS = booleanPreferencesKey("usb_direct_bypass")
@@ -93,6 +109,10 @@ class SettingsRepository(private val context: Context) {
             embedTags = prefs[Keys.EMBED_TAGS] ?: true,
             nameOrder = NameOrder.fromId(prefs[Keys.NAME_ORDER] ?: "name_artist"),
             folderMode = DownloadFolderMode.fromId(prefs[Keys.FOLDER_MODE] ?: "artist_album"),
+            conflictPolicy = FileConflictPolicy.fromId(prefs[Keys.CONFLICT_POLICY] ?: "rename"),
+            nameTemplate = prefs[Keys.NAME_TEMPLATE] ?: "",
+            pathTemplate = prefs[Keys.PATH_TEMPLATE] ?: "",
+            dedupeBeforeDownload = prefs[Keys.DEDUPE_BEFORE_DL] ?: true,
             keepStreamCacheAsDownload = prefs[Keys.KEEP_STREAM] ?: false,
             loopMode = LoopMode.fromCode(prefs[Keys.LOOP_MODE] ?: LoopMode.ALL.code),
             usbDirectBypass = prefs[Keys.USB_DIRECT_BYPASS] ?: true,
@@ -145,6 +165,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateFolderMode(mode: DownloadFolderMode) {
         context.lenoDataStore.edit { it[Keys.FOLDER_MODE] = mode.id }
+    }
+
+    suspend fun updateConflictPolicy(policy: FileConflictPolicy) {
+        context.lenoDataStore.edit { it[Keys.CONFLICT_POLICY] = policy.id }
+    }
+
+    suspend fun updateNameTemplate(template: String) {
+        context.lenoDataStore.edit { it[Keys.NAME_TEMPLATE] = template.trim() }
+    }
+
+    suspend fun updatePathTemplate(template: String) {
+        context.lenoDataStore.edit { it[Keys.PATH_TEMPLATE] = template.trim() }
+    }
+
+    suspend fun updateDedupeBeforeDownload(enabled: Boolean) {
+        context.lenoDataStore.edit { it[Keys.DEDUPE_BEFORE_DL] = enabled }
     }
 
     suspend fun updateKeepStreamCache(enabled: Boolean) {

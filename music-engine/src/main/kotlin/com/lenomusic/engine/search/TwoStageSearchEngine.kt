@@ -1,5 +1,6 @@
 package com.lenomusic.engine.search
 
+import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SearchSnapshot
 import com.lenomusic.engine.model.SongTrack
@@ -26,6 +27,15 @@ import kotlinx.coroutines.sync.withPermit
 class TwoStageSearchEngine(
     private val http: EngineHttpClient = EngineHttpClient()
 ) {
+    private fun applyTrialFilter(track: SongTrack): SongTrack {
+        if (track.probeState == ProbeState.READY &&
+            FormatUtils.isTrialClip(track.durationSec, track.sizeBytes, track.ext)
+        ) {
+            return track.copy(probeState = ProbeState.TRIAL_ONLY)
+        }
+        return track
+    }
+
     fun search(
         keyword: String,
         sources: Set<SourceId>,
@@ -60,8 +70,9 @@ class TwoStageSearchEngine(
                     val result = runCatching { adapter.search(http, trimmed, clampedLimit) }
                     mutex.withLock {
                         result.onSuccess { rows ->
-                            sourceCounts[src] = rows.size
-                            orderedTracks.addAll(rows)
+                            val normalized = rows.map(::applyTrialFilter)
+                            sourceCounts[src] = normalized.size
+                            orderedTracks.addAll(normalized)
                         }.onFailure { err ->
                             sourceErrors[src] = err.message ?: "网络请求失败"
                             sourceCounts[src] = 0
@@ -123,7 +134,7 @@ class TwoStageSearchEngine(
                         val original = mutex.withLock { orderedTracks[idx] }
                         val adapter = SourceRegistry.get(original.source)
                         val updated = runCatching {
-                            adapter.probeTrack(http, original)
+                            applyTrialFilter(adapter.probeTrack(http, original))
                         }.getOrElse {
                             original.copy(probeState = ProbeState.NO_LINK)
                         }
@@ -172,7 +183,7 @@ class TwoStageSearchEngine(
                         val orig = mutex.withLock { mutable[idx] }
                         val adapter = SourceRegistry.get(orig.source)
                         val updated = runCatching {
-                            adapter.probeTrack(http, orig.copy(probeState = ProbeState.PROBING))
+                            applyTrialFilter(adapter.probeTrack(http, orig.copy(probeState = ProbeState.PROBING)))
                         }.getOrElse {
                             orig.copy(probeState = ProbeState.NO_LINK)
                         }

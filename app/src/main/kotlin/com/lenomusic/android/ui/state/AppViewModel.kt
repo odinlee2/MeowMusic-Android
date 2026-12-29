@@ -6,10 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.lenomusic.android.LenoMusicApp
 import com.lenomusic.android.data.AppSettings
 import com.lenomusic.android.data.DownloadHistoryEntry
+import com.lenomusic.android.data.LibraryScanReport
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.PlaybackUiState
+import com.lenomusic.engine.library.LibraryAudioItem
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadTaskItem
+import com.lenomusic.engine.model.FileConflictPolicy
 import com.lenomusic.engine.model.LoopMode
 import com.lenomusic.engine.model.LyricMode
 import com.lenomusic.engine.model.NameOrder
@@ -18,6 +21,9 @@ import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
 import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.TrackLanguage
+import com.lenomusic.engine.playlist.MatchCandidate
+import com.lenomusic.engine.playlist.MatchedImportRow
+import com.lenomusic.engine.template.NameTemplateEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,6 +82,33 @@ data class SearchUiState(
     val selectedKeys: Set<String> = emptySet()
 )
 
+data class PlaylistImportUiState(
+    val inputText: String = "",
+    val playlistName: String = "",
+    val parsing: Boolean = false,
+    val matching: Boolean = false,
+    val doneCount: Int = 0,
+    val totalCount: Int = 0,
+    val currentTitle: String = "",
+    val currentSourceLabel: String = "",
+    val rows: List<MatchedImportRow> = emptyList(),
+    val errorMessage: String = ""
+)
+
+data class LibraryToolsUiState(
+    val scanning: Boolean = false,
+    val report: LibraryScanReport? = null,
+    val upgradeCandidates: Map<String, MatchCandidate?> = emptyMap(),
+    val checkingUpgradePaths: Set<String> = emptySet(),
+    val upgradingPaths: Set<String> = emptySet()
+)
+
+enum class HistoryFilter(val label: String) {
+    ALL("全部"),
+    COMPLETED("已完成"),
+    FAILED("失败")
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LenoMusicApp
     private val repository = app.repository
@@ -119,6 +152,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _showSettings = MutableStateFlow(false)
     val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
 
+    private val _showPlaylistImport = MutableStateFlow(false)
+    val showPlaylistImport: StateFlow<Boolean> = _showPlaylistImport.asStateFlow()
+
+    private val _playlistImportState = MutableStateFlow(PlaylistImportUiState())
+    val playlistImportState: StateFlow<PlaylistImportUiState> = _playlistImportState.asStateFlow()
+
+    private val _showLibraryTools = MutableStateFlow(false)
+    val showLibraryTools: StateFlow<Boolean> = _showLibraryTools.asStateFlow()
+
+    private val _libraryToolsState = MutableStateFlow(LibraryToolsUiState())
+    val libraryToolsState: StateFlow<LibraryToolsUiState> = _libraryToolsState.asStateFlow()
+
+    private val _historyFilter = MutableStateFlow(HistoryFilter.ALL)
+    val historyFilter: StateFlow<HistoryFilter> = _historyFilter.asStateFlow()
+
     private val _inspectTrack = MutableStateFlow<SongTrack?>(null)
     val inspectTrack: StateFlow<SongTrack?> = _inspectTrack.asStateFlow()
 
@@ -129,6 +177,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val snackbarMessages = _snackbarMessages.asSharedFlow()
 
     private var searchJob: Job? = null
+    private var importMatchJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -202,6 +251,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeSettings() {
         _showSettings.value = false
+    }
+
+    fun openPlaylistImport() {
+        _showPlaylistImport.value = true
+    }
+
+    fun closePlaylistImport() {
+        importMatchJob?.cancel()
+        _playlistImportState.update { it.copy(matching = false, parsing = false) }
+        _showPlaylistImport.value = false
+    }
+
+    fun openLibraryTools() {
+        _showLibraryTools.value = true
+        scanLibraryHealthAndDuplicates()
+    }
+
+    fun closeLibraryTools() {
+        _showLibraryTools.value = false
+    }
+
+    fun setHistoryFilter(filter: HistoryFilter) {
+        _historyFilter.value = filter
     }
 
     fun openTrackDetails(track: SongTrack) {
@@ -306,11 +378,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val keys = _searchState.value.selectedKeys
         val picked = visibleTracks.filter { it.uniqueKey in keys }
         if (picked.isEmpty()) return
-        repository.enqueueBatch(picked, lyricOnly = lyricOnly)
         _searchState.update { it.copy(multiSelectMode = false, selectedKeys = emptySet()) }
-        _snackbarMessages.tryEmit(
-            if (lyricOnly) "已加入 ${picked.size} 首仅下歌词任务" else "已加入 ${picked.size} 首下载任务"
-        )
+        viewModelScope.launch {
+            val report = repository.enqueueBatchChecked(picked, lyricOnly = lyricOnly)
+            val msg = when {
+                lyricOnly -> "已加入 ${report.enqueuedCount} 首仅下歌词任务"
+                report.skippedDuplicateCount > 0 && report.enqueuedCount > 0 ->
+                    "已加入 ${report.enqueuedCount} 首下载，智能去重跳过 ${report.skippedDuplicateCount} 首"
+                report.skippedDuplicateCount > 0 ->
+                    "所选 ${report.skippedDuplicateCount} 首均已在本地曲库中（智能去重跳过）"
+                else -> "已加入 ${report.enqueuedCount} 首下载任务"
+            }
+            _snackbarMessages.tryEmit(msg)
+        }
     }
 
     fun clearSearchHistory() {
@@ -367,11 +447,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Downloads & Library Maintenance ====================
 
-    fun downloadTrack(track: SongTrack, lyricOnly: Boolean = false) {
-        repository.enqueueDownload(track, settings.value.toDownloadOptions(lyricOnly = lyricOnly))
-        _snackbarMessages.tryEmit(
-            if (lyricOnly) "正在下载《${track.name}》歌词" else "已加入下载：《${track.name}》"
-        )
+    fun downloadTrack(track: SongTrack, lyricOnly: Boolean = false, forceRedownload: Boolean = false) {
+        viewModelScope.launch {
+            val added = repository.enqueueDownloadChecked(
+                track = track,
+                optionsOverride = settings.value.toDownloadOptions(lyricOnly = lyricOnly),
+                forceRedownload = forceRedownload
+            )
+            val msg = when {
+                !added -> "《${track.name}》已在本地曲库中（去重跳过）"
+                lyricOnly -> "正在下载《${track.name}》歌词"
+                else -> "已加入下载：《${track.name}》"
+            }
+            _snackbarMessages.tryEmit(msg)
+        }
     }
 
     fun downloadCategoryGroup(
@@ -384,13 +473,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _snackbarMessages.tryEmit("「$groupLabel」下暂无可下载直链")
             return
         }
-        repository.enqueueBatch(
-            tracks = downloadable,
-            lyricOnly = false,
-            folderModeOverride = folderModeOverride
-        )
         val modeName = (folderModeOverride ?: settings.value.folderMode).label
-        _snackbarMessages.tryEmit("已按「$modeName」批量加入「$groupLabel」共 ${downloadable.size} 首")
+        viewModelScope.launch {
+            val report = repository.enqueueBatchChecked(
+                tracks = downloadable,
+                lyricOnly = false,
+                folderModeOverride = folderModeOverride
+            )
+            val msg = if (report.skippedDuplicateCount > 0) {
+                "已按「$modeName」加入 ${report.enqueuedCount} 首（去重跳过 ${report.skippedDuplicateCount} 首）"
+            } else {
+                "已按「$modeName」批量加入「$groupLabel」共 ${report.enqueuedCount} 首"
+            }
+            _snackbarMessages.tryEmit(msg)
+        }
     }
 
     fun setDownloadFolderMode(mode: DownloadFolderMode) {
@@ -411,7 +507,183 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun redownloadFromHistory(entry: DownloadHistoryEntry) {
         val track = database.decodeTrack(entry.trackJson) ?: return
-        downloadTrack(track)
+        downloadTrack(track, forceRedownload = true)
+    }
+
+    fun retryHistoryWithOtherSource(entry: DownloadHistoryEntry) {
+        val enabled = settings.value.enabledSources
+        _snackbarMessages.tryEmit("正在为《${entry.title}》跨平台搜索替代音源…")
+        viewModelScope.launch {
+            val found = repository.retryHistoryWithOtherSource(entry, enabled)
+            if (found != null) {
+                _snackbarMessages.tryEmit("已切换至「${found.source.displayName}」重新下载《${found.name}》")
+            } else {
+                _snackbarMessages.tryEmit("未在其他启用音源中找到《${entry.title}》的可用直链")
+            }
+        }
+    }
+
+    // ==================== Playlist Batch Import (PR #41) ====================
+
+    fun updatePlaylistImportText(text: String) {
+        _playlistImportState.update { it.copy(inputText = text, errorMessage = "") }
+    }
+
+    fun parseAndMatchPlaylist() {
+        val raw = _playlistImportState.value.inputText.trim()
+        if (raw.isEmpty()) {
+            _playlistImportState.update { it.copy(errorMessage = "请先粘贴歌单链接或曲目清单文本") }
+            return
+        }
+        val sources = settings.value.enabledSources.toList()
+        if (sources.isEmpty()) {
+            _playlistImportState.update { it.copy(errorMessage = "请先在设置中至少勾选一个搜索音源") }
+            return
+        }
+        importMatchJob?.cancel()
+        importMatchJob = viewModelScope.launch {
+            _playlistImportState.update {
+                it.copy(parsing = true, matching = false, errorMessage = "", rows = emptyList(), doneCount = 0, totalCount = 0)
+            }
+            val parsed = repository.parsePlaylistInput(raw)
+            if (!parsed.ok || parsed.items.isEmpty()) {
+                _playlistImportState.update {
+                    it.copy(parsing = false, errorMessage = parsed.error.ifBlank { "未解析到曲目" })
+                }
+                return@launch
+            }
+            _playlistImportState.update {
+                it.copy(
+                    parsing = false,
+                    matching = true,
+                    playlistName = parsed.name,
+                    totalCount = parsed.items.size,
+                    doneCount = 0
+                )
+            }
+            repository.matchImportedPlaylist(parsed.items, sources, limitPerSource = 8).collect { prog ->
+                _playlistImportState.update {
+                    it.copy(
+                        matching = prog.doneCount < prog.totalCount,
+                        doneCount = prog.doneCount,
+                        totalCount = prog.totalCount,
+                        currentTitle = prog.currentTitle,
+                        currentSourceLabel = prog.currentSource?.displayName.orEmpty(),
+                        rows = prog.rows
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopPlaylistMatching() {
+        importMatchJob?.cancel()
+        _playlistImportState.update { it.copy(matching = false, parsing = false) }
+    }
+
+    fun toggleImportRowChecked(index: Int) {
+        _playlistImportState.update { st ->
+            val updated = st.rows.mapIndexed { idx, row ->
+                if (idx == index && row.candidates.isNotEmpty()) row.copy(checked = !row.checked) else row
+            }
+            st.copy(rows = updated)
+        }
+    }
+
+    fun cycleImportRowCandidate(index: Int) {
+        _playlistImportState.update { st ->
+            val updated = st.rows.mapIndexed { idx, row ->
+                if (idx == index && row.candidates.size > 1) {
+                    val next = (row.selectedCandidateIndex + 1) % row.candidates.size
+                    row.copy(selectedCandidateIndex = next, checked = true)
+                } else row
+            }
+            st.copy(rows = updated)
+        }
+    }
+
+    fun selectAllMatchedImportRows(selectAll: Boolean) {
+        _playlistImportState.update { st ->
+            st.copy(
+                rows = st.rows.map { row ->
+                    if (row.candidates.isNotEmpty()) row.copy(checked = selectAll) else row.copy(checked = false)
+                }
+            )
+        }
+    }
+
+    fun downloadCheckedImportRows() {
+        val st = _playlistImportState.value
+        val tracks = st.rows.filter { it.checked }.mapNotNull { it.selectedCandidate?.track }
+        if (tracks.isEmpty()) {
+            _snackbarMessages.tryEmit("请至少勾选一首已匹配的歌曲")
+            return
+        }
+        viewModelScope.launch {
+            val report = repository.enqueueBatchChecked(
+                tracks = tracks,
+                playlistName = st.playlistName,
+                forceRedownload = true // User explicitly checked rows in import sheet
+            )
+            _snackbarMessages.tryEmit("已将歌单中 ${report.enqueuedCount} 首歌曲加入下载队列")
+            closePlaylistImport()
+            selectTab(RootTab.DOWNLOADS)
+            selectDownloadsSegment(DownloadsSegment.TASKS)
+        }
+    }
+
+    // ==================== Library Health / Dedupe / Quality Upgrade (PR #41) ====================
+
+    fun scanLibraryHealthAndDuplicates() {
+        viewModelScope.launch {
+            _libraryToolsState.update { it.copy(scanning = true) }
+            val report = repository.scanLibraryReport()
+            _libraryToolsState.update { it.copy(scanning = false, report = report) }
+        }
+    }
+
+    fun recycleDuplicatePaths(paths: List<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val moved = repository.recycleDuplicateFiles(paths)
+            _snackbarMessages.tryEmit("已将 $moved 个重复文件安全移至 .recycle 回收目录")
+            scanLibraryHealthAndDuplicates()
+        }
+    }
+
+    fun checkQualityUpgradeFor(item: LibraryAudioItem) {
+        val sources = settings.value.enabledSources
+        if (sources.isEmpty()) {
+            _snackbarMessages.tryEmit("请先在设置中启用至少一个音源")
+            return
+        }
+        viewModelScope.launch {
+            _libraryToolsState.update { it.copy(checkingUpgradePaths = it.checkingUpgradePaths + item.path) }
+            val cand = repository.findUpgradeForItem(item, sources)
+            _libraryToolsState.update { st ->
+                st.copy(
+                    checkingUpgradePaths = st.checkingUpgradePaths - item.path,
+                    upgradeCandidates = st.upgradeCandidates + (item.path to cand)
+                )
+            }
+            if (cand == null) {
+                _snackbarMessages.tryEmit("未找到《${item.title}》更高音质的匹配音源")
+            }
+        }
+    }
+
+    fun executeQualityUpgrade(item: LibraryAudioItem, candidate: MatchCandidate) {
+        viewModelScope.launch {
+            _libraryToolsState.update { it.copy(upgradingPaths = it.upgradingPaths + item.path) }
+            val res = repository.upgradeLibraryItem(item, candidate)
+            _libraryToolsState.update { it.copy(upgradingPaths = it.upgradingPaths - item.path) }
+            if (res.ok) {
+                _snackbarMessages.tryEmit("《${item.title}》已安全升级为 ${candidate.track.ext.uppercase()}，旧文件已备份至 .recycle")
+                scanLibraryHealthAndDuplicates()
+            } else {
+                _snackbarMessages.tryEmit("升级失败：${res.error}")
+            }
+        }
     }
 
     fun pauseTask(taskId: String) = repository.pauseTask(taskId)
@@ -486,6 +758,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNameOrder(order: NameOrder) {
         viewModelScope.launch { settingsRepo.updateNameOrder(order) }
+    }
+
+    fun setConflictPolicy(policy: FileConflictPolicy) {
+        viewModelScope.launch { settingsRepo.updateConflictPolicy(policy) }
+        _snackbarMessages.tryEmit("同名冲突策略：${policy.label}")
+    }
+
+    fun setNameTemplate(template: String) {
+        val err = NameTemplateEngine.validate(template)
+        if (err.isNotEmpty()) {
+            _snackbarMessages.tryEmit("文件名模板无效：$err")
+            return
+        }
+        viewModelScope.launch { settingsRepo.updateNameTemplate(template) }
+    }
+
+    fun setPathTemplate(template: String) {
+        val err = NameTemplateEngine.validate(template)
+        if (err.isNotEmpty()) {
+            _snackbarMessages.tryEmit("目录模板无效：$err")
+            return
+        }
+        viewModelScope.launch { settingsRepo.updatePathTemplate(template) }
+    }
+
+    fun setDedupeBeforeDownload(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.updateDedupeBeforeDownload(enabled) }
+        _snackbarMessages.tryEmit(
+            if (enabled) "已开启下载智能去重（自动跳过曲库已有曲目）" else "已关闭下载自动去重"
+        )
     }
 
     fun setKeepStreamCache(enabled: Boolean) {

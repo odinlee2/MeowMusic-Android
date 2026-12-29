@@ -7,10 +7,12 @@
 本项目的核心音乐聚合引擎（`:music-engine` 模块）**使用了开源项目 [cheng8214/LenoMusic](https://github.com/cheng8214/LenoMusic)（Apache License 2.0）的部分代码逻辑与协议实现**，并将其移植、重构为纯 Kotlin JVM 模块，同时在此基础上扩展了 Android 端原生播放器、分类整理、USB Hi-Res 音频通路与设备音量记忆功能。
 
 具体参考与移植自 **LenoMusic** 的部分包括：
-- 多平台聚合搜索架构与两阶段搜索/曲目质量补全流程（酷我、网易云、酷狗、QQ 音乐、音乐库及第三方解析）
+- 多平台聚合搜索架构与两阶段搜索/曲目质量补全流程（酷我、网易云、酷狗、QQ 音乐、音乐库及第三方解析，含试听片段自动过滤）
 - 各音源协议加解密算法（酷我 DES、网易云、QQ 音乐）与数据解析逻辑
 - 多源歌词抓取（含逐字时间轴与双语歌词合并）
-- 分片 Range 断点续传下载引擎、封面拉取及 MP3 ID3v2 / FLAC Vorbis Comment + PICTURE 标签写入逻辑
+- 分片 Range 断点续传下载引擎（含 HTTP 200 截断防护、206 起始偏移校验、断流续传、`<32KB` 提示音拦截、同名冲突策略与自定义命名/目录模板）
+- 封面魔数校验（JPEG / PNG）及 MP3 ID3v2.3 UTF-16LE / FLAC Vorbis 双歌词字段（`LYRICS` + `UNSYNCEDLYRICS`）+ `PICTURE` 标签内嵌逻辑
+- 歌单批量导入（网易云 / QQ / 酷狗公开歌单链接及 CSV / M3U / M3U8 / TXT 清单）、多源智能打分匹配、下载智能去重（精确 ID + 二元组 Dice 相似度）、同曲试听缓存哈希隔离，以及本地曲库体检 / 查重回收（`.recycle`）/ 无损安全升级（`.upgrade`）
 
 衷心感谢 **LenoMusic** 原作者及开源社区的贡献！本项目继续沿用 **Apache License 2.0** 协议，详见 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE)。
 

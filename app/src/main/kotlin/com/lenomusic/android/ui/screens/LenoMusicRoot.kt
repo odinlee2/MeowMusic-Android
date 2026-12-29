@@ -100,6 +100,11 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+    val showPlaylistImport by viewModel.showPlaylistImport.collectAsStateWithLifecycle()
+    val playlistImportState by viewModel.playlistImportState.collectAsStateWithLifecycle()
+    val showLibraryTools by viewModel.showLibraryTools.collectAsStateWithLifecycle()
+    val libraryToolsState by viewModel.libraryToolsState.collectAsStateWithLifecycle()
+    val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
     val inspectTrack by viewModel.inspectTrack.collectAsStateWithLifecycle()
     val deleteCandidate by viewModel.deleteCandidate.collectAsStateWithLifecycle()
 
@@ -121,9 +126,14 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
     }
 
     // Predictive Back handling for overlays and nested Library pages
-    BackHandler(enabled = showNowPlaying || showSettings || (activeTab == RootTab.LIBRARY && libraryBackStack.size > 1)) {
+    BackHandler(
+        enabled = showNowPlaying || showSettings || showPlaylistImport || showLibraryTools ||
+            (activeTab == RootTab.LIBRARY && libraryBackStack.size > 1)
+    ) {
         when {
             showNowPlaying -> viewModel.closeNowPlaying()
+            showPlaylistImport -> viewModel.closePlaylistImport()
+            showLibraryTools -> viewModel.closeLibraryTools()
             showSettings -> viewModel.closeSettings()
             else -> viewModel.popLibraryBack()
         }
@@ -174,6 +184,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                             libraryRoute = libraryRoute,
                             downloadsSeg = downloadsSeg,
                             downloadsCategory = downloadsCategory,
+                            historyFilter = historyFilter,
                             searchViewMode = searchViewMode,
                             viewModel = viewModel,
                             localTracks = localTracks,
@@ -278,6 +289,7 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                         libraryRoute = libraryRoute,
                         downloadsSeg = downloadsSeg,
                         downloadsCategory = downloadsCategory,
+                        historyFilter = historyFilter,
                         searchViewMode = searchViewMode,
                         viewModel = viewModel,
                         localTracks = localTracks,
@@ -344,6 +356,10 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                 onSetEmbedTags = viewModel::setEmbedTags,
                 onSetNameOrder = viewModel::setNameOrder,
                 onSetFolderMode = viewModel::setDownloadFolderMode,
+                onSetConflictPolicy = viewModel::setConflictPolicy,
+                onSetNameTemplate = viewModel::setNameTemplate,
+                onSetPathTemplate = viewModel::setPathTemplate,
+                onSetDedupeBeforeDownload = viewModel::setDedupeBeforeDownload,
                 onSetKeepStreamCache = viewModel::setKeepStreamCache,
                 onSetUsbDirectBypass = viewModel::setUsbDirectBypass,
                 onSetFixedDigitalVolume = viewModel::setFixedDigitalVolume,
@@ -352,6 +368,41 @@ fun LenoMusicRoot(viewModel: AppViewModel) {
                 onSetSavedDeviceVolume = viewModel::setSavedVolumeForDevice,
                 onRefreshUsbStatus = viewModel::refreshUsbAudioStatus,
                 onClearStreamCache = viewModel::clearStreamCache
+            )
+        }
+
+        // Batch Playlist Import Overlay (LenoMusic PR #41)
+        AnimatedVisibility(
+            visible = showPlaylistImport,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            PlaylistImportScreen(
+                state = playlistImportState,
+                onBack = viewModel::closePlaylistImport,
+                onInputChange = viewModel::updatePlaylistImportText,
+                onStartImport = viewModel::parseAndMatchPlaylist,
+                onStopMatching = viewModel::stopPlaylistMatching,
+                onToggleChecked = viewModel::toggleImportRowChecked,
+                onCycleCandidate = viewModel::cycleImportRowCandidate,
+                onSelectAll = viewModel::selectAllMatchedImportRows,
+                onDownloadChecked = viewModel::downloadCheckedImportRows
+            )
+        }
+
+        // Local Library Health / Dedupe / Quality Upgrade Overlay (LenoMusic PR #41)
+        AnimatedVisibility(
+            visible = showLibraryTools,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            LibraryToolsScreen(
+                state = libraryToolsState,
+                onBack = viewModel::closeLibraryTools,
+                onRescan = viewModel::scanLibraryHealthAndDuplicates,
+                onRecyclePaths = viewModel::recycleDuplicatePaths,
+                onCheckUpgrade = viewModel::checkQualityUpgradeFor,
+                onExecuteUpgrade = viewModel::executeQualityUpgrade
             )
         }
     }
@@ -434,6 +485,7 @@ private fun TabContentHost(
     libraryRoute: LibraryRoute,
     downloadsSeg: com.lenomusic.android.ui.state.DownloadsSegment,
     downloadsCategory: com.lenomusic.android.ui.state.DownloadsCategory,
+    historyFilter: com.lenomusic.android.ui.state.HistoryFilter,
     searchViewMode: com.lenomusic.android.ui.state.SearchViewMode,
     viewModel: AppViewModel,
     localTracks: List<SongTrack>,
@@ -492,12 +544,14 @@ private fun TabContentHost(
             onPlayTrack = viewModel::playFromList,
             onDownloadTrack = { viewModel.downloadTrack(it) },
             onInspectTrack = viewModel::openTrackDetails,
+            onOpenPlaylistImport = viewModel::openPlaylistImport,
             bottomContentPadding = bottomContentPadding
         )
 
         RootTab.DOWNLOADS -> DownloadsScreen(
             segment = downloadsSeg,
             category = downloadsCategory,
+            historyFilter = historyFilter,
             tasks = tasks,
             history = history,
             localTracks = localTracks,
@@ -506,15 +560,19 @@ private fun TabContentHost(
             currentPlayingKey = currentPlayingKey,
             onSelectSegment = viewModel::selectDownloadsSegment,
             onSelectCategory = viewModel::selectDownloadsCategory,
+            onSelectHistoryFilter = viewModel::setHistoryFilter,
             onSetFolderMode = viewModel::setDownloadFolderMode,
             onOrganizeFolders = viewModel::organizeDownloadedFolders,
             onOpenLibraryRoute = viewModel::navigateLibrary,
+            onOpenPlaylistImport = viewModel::openPlaylistImport,
+            onOpenLibraryTools = viewModel::openLibraryTools,
             onPauseTask = viewModel::pauseTask,
             onResumeTask = viewModel::resumeTask,
             onCancelTask = viewModel::cancelTask,
             onPauseAll = viewModel::pauseAllDownloads,
             onResumeAll = viewModel::resumeAllDownloads,
             onRedownloadHistory = viewModel::redownloadFromHistory,
+            onRetryHistoryOtherSource = viewModel::retryHistoryWithOtherSource,
             onClearHistory = viewModel::clearDownloadHistory,
             onBatchRename = viewModel::batchRenameByCurrentOrder,
             onOrganizeLyrics = viewModel::organizeLyricsAndTags,

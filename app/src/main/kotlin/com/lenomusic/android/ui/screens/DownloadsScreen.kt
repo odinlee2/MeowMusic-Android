@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
@@ -30,10 +31,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +74,7 @@ import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.components.SongRowItem
 import com.lenomusic.android.ui.state.DownloadsCategory
 import com.lenomusic.android.ui.state.DownloadsSegment
+import com.lenomusic.android.ui.state.HistoryFilter
 import com.lenomusic.android.ui.state.LibraryRoute
 import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.android.ui.theme.LenoTheme
@@ -87,6 +91,7 @@ import com.lenomusic.engine.model.TrackLanguage
 fun DownloadsScreen(
     segment: DownloadsSegment,
     category: DownloadsCategory,
+    historyFilter: HistoryFilter,
     tasks: List<DownloadTaskItem>,
     history: List<DownloadHistoryEntry>,
     localTracks: List<SongTrack>,
@@ -95,15 +100,19 @@ fun DownloadsScreen(
     currentPlayingKey: String?,
     onSelectSegment: (DownloadsSegment) -> Unit,
     onSelectCategory: (DownloadsCategory) -> Unit,
+    onSelectHistoryFilter: (HistoryFilter) -> Unit,
     onSetFolderMode: (DownloadFolderMode) -> Unit,
     onOrganizeFolders: (DownloadFolderMode?) -> Unit,
     onOpenLibraryRoute: (LibraryRoute) -> Unit,
+    onOpenPlaylistImport: () -> Unit,
+    onOpenLibraryTools: () -> Unit,
     onPauseTask: (String) -> Unit,
     onResumeTask: (String) -> Unit,
     onCancelTask: (String, Boolean) -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onRedownloadHistory: (DownloadHistoryEntry) -> Unit,
+    onRetryHistoryOtherSource: (DownloadHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
     onBatchRename: () -> Unit,
     onOrganizeLyrics: () -> Unit,
@@ -145,6 +154,11 @@ fun DownloadsScreen(
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = onOpenPlaylistImport, modifier = Modifier.height(48.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("导入歌单", color = colors.accentText)
+                }
                 if (segment == DownloadsSegment.TASKS && tasks.isNotEmpty()) {
                     if (activeTasks.isNotEmpty()) {
                         TextButton(onClick = onPauseAll, modifier = Modifier.height(48.dp)) {
@@ -273,7 +287,35 @@ fun DownloadsScreen(
 
             DownloadsSegment.HISTORY -> {
                 if (history.isNotEmpty()) {
-                    items(history, key = { "${it.uniqueKey}_${it.timestampMs}" }) { entry ->
+                    val filteredHistory = when (historyFilter) {
+                        HistoryFilter.ALL -> history
+                        HistoryFilter.COMPLETED -> history.filter { it.status == DownloadStatus.COMPLETED }
+                        HistoryFilter.FAILED -> history.filter { it.status == DownloadStatus.FAILED }
+                    }
+                    item {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(HistoryFilter.entries) { f ->
+                                val cnt = when (f) {
+                                    HistoryFilter.ALL -> history.size
+                                    HistoryFilter.COMPLETED -> history.count { it.status == DownloadStatus.COMPLETED }
+                                    HistoryFilter.FAILED -> history.count { it.status == DownloadStatus.FAILED }
+                                }
+                                FilterChip(
+                                    selected = historyFilter == f,
+                                    onClick = { onSelectHistoryFilter(f) },
+                                    label = { Text("${f.label} ($cnt)", style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.accentText.copy(alpha = 0.14f),
+                                        selectedLabelColor = colors.accentText
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    items(filteredHistory, key = { "${it.uniqueKey}_${it.timestampMs}" }) { entry ->
                         Surface(color = colors.surfaceCard, modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -304,11 +346,24 @@ fun DownloadsScreen(
                                         if (entry.ext.isNotBlank()) {
                                             MetaBadge(text = entry.ext.uppercase(), highlighted = entry.ext == "flac")
                                         }
+                                        if (entry.status == DownloadStatus.FAILED) {
+                                            MetaBadge(text = "失败", highlighted = false)
+                                        }
                                     }
                                 }
                                 IconButton(
+                                    onClick = { onRetryHistoryOtherSource(entry) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.SwapHoriz,
+                                        contentDescription = "换平台重试 ${entry.title}",
+                                        tint = colors.textSecondary
+                                    )
+                                }
+                                IconButton(
                                     onClick = { onRedownloadHistory(entry) },
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         Icons.Rounded.Download,
@@ -394,6 +449,19 @@ fun DownloadsScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("整理内嵌歌词", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = onOpenLibraryTools,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(42.dp)
+                        ) {
+                            Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("曲库体检 / 查重回收 / 无损升级", style = MaterialTheme.typography.labelMedium)
                         }
                         Spacer(Modifier.height(6.dp))
                     }

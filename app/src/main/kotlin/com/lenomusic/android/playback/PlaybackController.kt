@@ -31,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class PlaybackUiState(
     val currentTrack: SongTrack? = null,
@@ -65,6 +66,7 @@ class PlaybackController(
     private var tickerJob: Job? = null
     private var resolveJob: Job? = null
     private var lyricJob: Job? = null
+    private val playSessionSeq = AtomicLong(0L)
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -143,8 +145,9 @@ class PlaybackController(
     }
 
     private fun startTrackInternal(track: SongTrack, lyricMode: LyricMode) {
+        val sessionId = playSessionSeq.incrementAndGet()
         resolveJob?.cancel()
-        loadLyricsFor(track, lyricMode)
+        loadLyricsFor(track, lyricMode, sessionId)
 
         resolveJob = scope.launch {
             val playableUri: Uri?
@@ -158,6 +161,7 @@ class PlaybackController(
                     val adapter = SourceRegistry.get(track.source)
                     adapter.resolveDirectUrl(http, track)
                 }
+                if (playSessionSeq.get() != sessionId) return@launch
                 effectiveTrack = resolved
                 playableUri = resolved.directUrl.takeIf { it.startsWith("http") }?.let(Uri::parse)
                 if (playableUri != null) {
@@ -165,7 +169,14 @@ class PlaybackController(
                 }
             }
 
+            if (playSessionSeq.get() != sessionId) return@launch
+
             if (playableUri == null) {
+                // Stop & clear previous audio immediately so pressing Play never resumes stale track (PR #42)
+                controller?.apply {
+                    stop()
+                    clearMediaItems()
+                }
                 _state.update {
                     it.copy(
                         currentTrack = effectiveTrack,
@@ -178,8 +189,8 @@ class PlaybackController(
             }
 
             _state.update { state ->
-                val updatedQueue = state.queue.map {
-                    if (it.uniqueKey == effectiveTrack.uniqueKey) effectiveTrack else it
+                val updatedQueue = state.queue.mapIndexed { idx, item ->
+                    if (idx == state.currentIndex && item.uniqueKey == effectiveTrack.uniqueKey) effectiveTrack else item
                 }
                 state.copy(currentTrack = effectiveTrack, queue = updatedQueue, errorMessage = "")
             }
@@ -192,6 +203,8 @@ class PlaybackController(
                     }.getOrNull()
                 } else null
             }
+
+            if (playSessionSeq.get() != sessionId) return@launch
 
             val metadata = MediaMetadata.Builder()
                 .setTitle(effectiveTrack.name)
@@ -220,7 +233,7 @@ class PlaybackController(
         }
     }
 
-    fun loadLyricsFor(track: SongTrack, mode: LyricMode = LyricMode.BOTH) {
+    fun loadLyricsFor(track: SongTrack, mode: LyricMode = LyricMode.BOTH, sessionId: Long = playSessionSeq.get()) {
         lyricJob?.cancel()
         _state.update { it.copy(lyricLoading = true, lyricDocument = LyricDocument()) }
         lyricJob = scope.launch {
@@ -240,7 +253,9 @@ class PlaybackController(
                 val fetched = runCatching { lyricFetcher.fetch(track, mode) }.getOrNull()
                 fetched?.toDocument() ?: LyricDocument()
             }
-            _state.update { it.copy(lyricDocument = doc, lyricLoading = false) }
+            if (playSessionSeq.get() == sessionId) {
+                _state.update { it.copy(lyricDocument = doc, lyricLoading = false) }
+            }
         }
     }
 

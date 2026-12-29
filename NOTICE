@@ -7,9 +7,12 @@ audio tag writing, and chunked download designs ported and adapted from:
   Licensed under the Apache License, Version 2.0.
 
 Modifications in this repository:
-  - Ported the core search, crypto, lyric, tag-writing, and Range download engine
-    from Leno to a standalone Kotlin JVM module (`:music-engine`).
+  - Ported the core search, crypto, lyric, tag-writing, anti-truncation Range download
+    engine, playlist link/file import & smart matcher, download deduplication, custom
+    naming/path templates, and library health/dedupe/upgrade engine from LenoMusic
+    (synced through upstream commit 36aebb3 / PR #41 & #42) to a standalone Kotlin JVM
+    module (`:music-engine`).
   - Built a native Android application (`:app`) using Jetpack Compose and Media3
     (ExoPlayer), adding Apple HIG-inspired UI, library/download categorization,
-    USB DAC Hi-Res / Android 14+ Bit-Perfect audio path negotiation, and
-    per-device volume memory.
+    batch playlist import, library health/dedupe/quality-upgrade tools, USB DAC Hi-Res /
+    Android 14+ Bit-Perfect audio path negotiation, and per-device volume memory.

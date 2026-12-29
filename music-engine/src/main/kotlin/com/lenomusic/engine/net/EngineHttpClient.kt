@@ -34,6 +34,7 @@ class EngineHttpClient(
     readTimeoutSec: Long = 20
 ) {
     val okHttp: OkHttpClient
+    val downloadClient: OkHttpClient
     private val noRedirectClient: OkHttpClient
 
     init {
@@ -54,10 +55,29 @@ class EngineHttpClient(
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+        // Mirrors LenoMusic's setDownloadTimeouts(true): no total call timeout so large full-200
+        // audio downloads over slower links finish cleanly, while stalled reads still time out.
+        downloadClient = okHttp.newBuilder()
+            .callTimeout(0, TimeUnit.SECONDS)
+            .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
+            .readTimeout(maxOf(readTimeoutSec, 30L), TimeUnit.SECONDS)
+            .writeTimeout(maxOf(readTimeoutSec, 30L), TimeUnit.SECONDS)
+            .build()
         noRedirectClient = okHttp.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
+    }
+
+    fun resolveFinalUrl(url: String, headers: Map<String, String> = emptyMap()): String {
+        val req = Request.Builder().url(url).apply {
+            applyHeaders(headers)
+        }.get().build()
+        return runCatching {
+            okHttp.newCall(req).execute().use { resp ->
+                resp.request.url.toString().ifBlank { url }
+            }
+        }.getOrDefault(url)
     }
 
     fun get(url: String, headers: Map<String, String> = emptyMap(), followRedirects: Boolean = true): HttpResp {
