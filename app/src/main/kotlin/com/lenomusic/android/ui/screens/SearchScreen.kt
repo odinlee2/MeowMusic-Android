@@ -521,18 +521,24 @@ fun SearchScreen(
                                             Spacer(Modifier.height(2.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 val countText = when {
-                                                    completion?.inProgress == true -> "${album.artist} · 补全中 (${displayTracks.size} 首)…"
-                                                    completion?.completed == true -> "${album.artist} · ${displayTracks.size} 首"
-                                                    album.title == "单曲合集" -> "${album.artist} · ${displayTracks.size} 首"
-                                                    else -> "${album.artist} · ${displayTracks.size} 首 · 点开补全"
+                                                    completion?.inProgress == true -> "${album.artist} · 补全中…"
+                                                    else -> "${album.artist} · ${displayTracks.size} 首"
                                                 }
-                                                Text(countText, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    text = countText,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
                                                 if (completion?.completed == true && album.title != "单曲合集") {
                                                     MetaBadge(text = "完整", highlighted = true)
                                                 }
                                                 if (hasLosslessAny) MetaBadge(text = "FLAC", highlighted = true)
                                             }
                                         }
+                                        Spacer(Modifier.width(8.dp))
                                         OutlinedButton(
                                             onClick = {
                                                 if (completion?.completed == true || album.title == "单曲合集") {

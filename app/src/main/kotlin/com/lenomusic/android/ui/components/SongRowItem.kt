@@ -278,7 +278,9 @@ fun MetaBadge(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = fg
+            color = fg,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
