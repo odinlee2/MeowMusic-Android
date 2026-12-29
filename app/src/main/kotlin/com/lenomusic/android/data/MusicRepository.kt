@@ -37,6 +37,8 @@ import com.lenomusic.engine.playlist.PlaylistLinkResult
 import com.lenomusic.engine.playlist.PlaylistListParser
 import com.lenomusic.engine.playlist.PlaylistMatchProgress
 import com.lenomusic.engine.playlist.PlaylistMatcher
+import com.lenomusic.engine.search.AlbumCompletionEngine
+import com.lenomusic.engine.search.AlbumCompletionState
 import com.lenomusic.engine.search.TwoStageSearchEngine
 import com.lenomusic.engine.tag.AudioTagPayload
 import com.lenomusic.engine.tag.AudioTagWriter
@@ -84,6 +86,7 @@ class MusicRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val lyricFetcher = LyricFetcher(http)
     private val searchEngine = TwoStageSearchEngine(http)
+    private val albumCompletionEngine = AlbumCompletionEngine(http)
     private val downloadEngine = RangeDownloadEngine(http, lyricFetcher)
     private val playlistMatcher = PlaylistMatcher(http)
 
@@ -120,6 +123,20 @@ class MusicRepository(
 
     fun retryHidden(snapshot: SearchSnapshot): Flow<SearchSnapshot> =
         searchEngine.retryHidden(snapshot)
+
+    fun completeAlbum(
+        albumKey: String,
+        albumTitle: String,
+        artistName: String,
+        seedTracks: List<SongTrack>,
+        enabledSources: Set<SourceId>
+    ): Flow<AlbumCompletionState> = albumCompletionEngine.completeAlbum(
+        albumKey = albumKey,
+        albumTitle = albumTitle,
+        artistName = artistName,
+        seedTracks = seedTracks,
+        enabledSources = enabledSources
+    )
 
     fun refreshLocalLibrary() {
         scope.launch {

@@ -88,17 +88,34 @@ object TrackClassifier {
         return parts.ifEmpty { listOf(cleaned) }
     }
 
+    private val ALBUM_EDITION_BRACKETS = Regex(
+        """[\(\[（【](?:[^()\[\]（）【】]*(?:精装|平装|珍藏|典藏|豪华|预购|庆功|台湾|香港|港版|内地|大陆|日本|初回|限定|重制|周年|影音|升级|特别|全新|官方|数字|专辑|deluxe|remaster|edition|version|bonus|special|expanded|standard|explicit|clean)[^()\[\]（）【】]*)[\)\]）】]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ALBUM_SPACES = Regex("""\s+""")
+
+    fun normalizeAlbumKeyTitle(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "单曲合集"
+        val stripped = ALBUM_EDITION_BRACKETS.replace(trimmed, " ")
+            .replace(ALBUM_SPACES, " ")
+            .trim()
+        return (if (stripped.isNotBlank()) stripped else trimmed).lowercase()
+    }
+
     fun groupByAlbum(tracks: List<SongTrack>): List<AlbumGroup> {
         return tracks
             .groupBy { t ->
-                val alb = t.album.trim().ifBlank { "单曲合集" }
+                val albKey = normalizeAlbumKeyTitle(t.album)
                 val primaryArtist = splitArtists(t.artist).first()
-                "${alb.lowercase()}|${primaryArtist.lowercase()}"
+                "$albKey|${primaryArtist.lowercase()}"
             }
             .map { (key, list) ->
-                val first = list.first()
-                val title = first.album.trim().ifBlank { "单曲合集" }
-                val artist = splitArtists(first.artist).first()
+                val title = list.map { it.album.trim() }
+                    .filter { it.isNotBlank() }
+                    .minByOrNull { it.length }
+                    ?: "单曲合集"
+                val artist = splitArtists(list.first().artist).first()
                 val cover = list.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty()
                 AlbumGroup(
                     key = key,

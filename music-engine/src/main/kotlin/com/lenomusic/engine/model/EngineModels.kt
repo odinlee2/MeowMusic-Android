@@ -75,6 +75,7 @@ data class SongTrack(
     val name: String,
     val artist: String,
     val album: String = "",
+    val albumId: String = "",
     val durationSec: Int = 0,
     val ext: String = "",
     val sizeBytes: Long = 0L,

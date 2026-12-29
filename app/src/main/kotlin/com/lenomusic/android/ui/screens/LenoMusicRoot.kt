@@ -555,6 +555,7 @@ private fun TabContentHost(
             onSelectAllVisible = viewModel::selectAllVisible,
             onDownloadSelected = viewModel::downloadSelectedTracks,
             onDownloadCategoryGroup = viewModel::downloadCategoryGroup,
+            onCompleteAlbum = viewModel::completeSearchAlbum,
             onPlayTrack = viewModel::playFromList,
             onDownloadTrack = { viewModel.downloadTrack(it) },
             onInspectTrack = viewModel::openTrackDetails,

@@ -77,6 +77,7 @@ import com.lenomusic.android.ui.state.SearchUiState
 import com.lenomusic.android.ui.state.SearchViewMode
 import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
@@ -107,6 +108,7 @@ fun SearchScreen(
     onSelectAllVisible: (List<SongTrack>) -> Unit,
     onDownloadSelected: (List<SongTrack>, Boolean) -> Unit,
     onDownloadCategoryGroup: (List<SongTrack>, String, DownloadFolderMode?) -> Unit,
+    onCompleteAlbum: (AlbumGroup, List<SongTrack>, Boolean) -> Unit,
     onPlayTrack: (List<SongTrack>, Int) -> Unit,
     onDownloadTrack: (SongTrack) -> Unit,
     onInspectTrack: (SongTrack, List<SongTrack>) -> Unit,
@@ -143,7 +145,7 @@ fun SearchScreen(
 
     val groupedAlbums = remember(visibleTracks) { TrackClassifier.groupByAlbum(visibleTracks) }
     val groupedArtists = remember(visibleTracks) { TrackClassifier.groupByArtist(visibleTracks) }
-    var expandedGroupKey by remember { mutableStateOf<String?>(null) }
+    var expandedGroupKey by remember(snap.keyword) { mutableStateOf<String?>(null) }
 
     Box(modifier = modifier.fillMaxSize().background(colors.surfaceCanvas)) {
         LazyColumn(
@@ -452,7 +454,31 @@ fun SearchScreen(
                     SearchViewMode.ALBUMS -> {
                         items(groupedAlbums, key = { "salb_${it.key}" }) { album ->
                             val expanded = expandedGroupKey == "alb_${album.key}"
-                            val downloadableCount = album.tracks.count { it.isDownloadable }
+                            val completion = searchState.completedAlbums[album.key]
+                            val completedFiltered = remember(completion, settings.formatFilter) {
+                                val raw = completion?.tracks.orEmpty()
+                                if (settings.formatFilter.isBlank()) raw
+                                else raw.filter { it.ext.equals(settings.formatFilter, ignoreCase = true) }
+                            }
+                            val displayTracks = if (completion != null && completedFiltered.isNotEmpty()) {
+                                completedFiltered
+                            } else {
+                                album.tracks
+                            }
+                            val mergedAlternates = remember(alternatesByKey, completion) {
+                                if (completion == null || completion.alternatesByKey.isEmpty()) alternatesByKey
+                                else alternatesByKey + completion.alternatesByKey
+                            }
+                            val seedTracksForCompletion = remember(album, snap.allTracks, alternatesByKey) {
+                                val normAlb = TrackClassifier.normalizeAlbumKeyTitle(album.title)
+                                val allMatchingRaw = snap.allTracks.filter {
+                                    TrackClassifier.normalizeAlbumKeyTitle(it.album) == normAlb
+                                }
+                                (album.tracks + album.tracks.flatMap { alternatesByKey[it.uniqueKey].orEmpty() } + allMatchingRaw)
+                                    .distinctBy { it.uniqueKey }
+                            }
+                            val downloadableCount = displayTracks.count { it.isDownloadable }
+                            val hasLosslessAny = displayTracks.any { it.isLossless }
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -464,7 +490,15 @@ fun SearchScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { expandedGroupKey = if (expanded) null else "alb_${album.key}" }
+                                            .clickable {
+                                                val willExpand = !expanded
+                                                expandedGroupKey = if (willExpand) "alb_${album.key}" else null
+                                                if (willExpand && album.title != "单曲合集" &&
+                                                    (completion == null || (!completion.inProgress && !completion.completed))
+                                                ) {
+                                                    onCompleteAlbum(album, seedTracksForCompletion, false)
+                                                }
+                                            }
                                             .padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -486,22 +520,40 @@ fun SearchScreen(
                                             Text(album.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Spacer(Modifier.height(2.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Text("${album.artist} · ${album.tracks.size} 首", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                                                if (album.hasLossless) MetaBadge(text = "FLAC", highlighted = true)
+                                                val countText = when {
+                                                    completion?.inProgress == true -> "${album.artist} · 补全中 (${displayTracks.size} 首)…"
+                                                    completion?.completed == true -> "${album.artist} · ${displayTracks.size} 首"
+                                                    album.title == "单曲合集" -> "${album.artist} · ${displayTracks.size} 首"
+                                                    else -> "${album.artist} · ${displayTracks.size} 首 · 点开补全"
+                                                }
+                                                Text(countText, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (completion?.completed == true && album.title != "单曲合集") {
+                                                    MetaBadge(text = "完整", highlighted = true)
+                                                }
+                                                if (hasLosslessAny) MetaBadge(text = "FLAC", highlighted = true)
                                             }
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                onDownloadCategoryGroup(album.tracks, "专辑《${album.title}》", DownloadFolderMode.BY_ARTIST_ALBUM)
+                                                if (completion?.completed == true || album.title == "单曲合集") {
+                                                    onDownloadCategoryGroup(displayTracks, "专辑《${album.title}》", DownloadFolderMode.BY_ARTIST_ALBUM)
+                                                } else {
+                                                    expandedGroupKey = "alb_${album.key}"
+                                                    onCompleteAlbum(album, seedTracksForCompletion, true)
+                                                }
                                             },
-                                            enabled = downloadableCount > 0,
+                                            enabled = completion?.inProgress != true && (downloadableCount > 0 || album.title != "单曲合集"),
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                             modifier = Modifier.height(38.dp)
                                         ) {
                                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.accentText)
                                             Spacer(Modifier.width(4.dp))
-                                            Text("整专下", style = MaterialTheme.typography.labelSmall, color = colors.accentText)
+                                            Text(
+                                                text = if (completion?.inProgress == true) "补全中" else "整专下",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.accentText
+                                            )
                                         }
                                         Icon(
                                             imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -512,22 +564,63 @@ fun SearchScreen(
                                     }
 
                                     if (expanded) {
+                                        if (completion?.inProgress == true) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                if (completion.probeTotal > 0) {
+                                                    LinearProgressIndicator(
+                                                        progress = { completion.probedCount.toFloat() / completion.probeTotal.toFloat() },
+                                                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                                        color = colors.accentText,
+                                                        trackColor = colors.hairline
+                                                    )
+                                                } else {
+                                                    LinearProgressIndicator(
+                                                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                                        color = colors.accentText,
+                                                        trackColor = colors.hairline
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    text = if (completion.probeTotal > 0) {
+                                                        "正在跨平台补全整张专辑曲目 (${completion.probedCount}/${completion.probeTotal})…"
+                                                    } else {
+                                                        "正在获取《${album.title}》官方完整曲目表…"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary
+                                                )
+                                            }
+                                        }
                                         HorizontalDivider(color = colors.hairline)
-                                        album.tracks.forEachIndexed { idx, track ->
-                                            val alts = alternatesByKey[track.uniqueKey].orEmpty()
+                                        displayTracks.forEachIndexed { idx, track ->
+                                            val alts = mergedAlternates[track.uniqueKey].orEmpty()
                                             SongRowItem(
                                                 track = track,
                                                 isPlayingCurrent = currentPlayingKey == track.uniqueKey,
                                                 isDownloaded = track.uniqueKey in downloadedKeys,
                                                 showSourceBadge = true,
                                                 mergedAlternateCount = alts.size,
-                                                onClick = { onPlayTrack(album.tracks, idx) },
+                                                onClick = { onPlayTrack(displayTracks, idx) },
                                                 onDownloadClick = { onDownloadTrack(track) },
                                                 onMoreClick = { onInspectTrack(track, alts) }
                                             )
-                                            if (idx < album.tracks.lastIndex) {
+                                            if (idx < displayTracks.lastIndex) {
                                                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = colors.hairline)
                                             }
+                                        }
+                                        if (completion?.completed == true && completion.unavailableCount > 0) {
+                                            HorizontalDivider(color = colors.hairline)
+                                            Text(
+                                                text = "已展示全部 ${displayTracks.size} 首可播曲目（另有 ${completion.unavailableCount} 首官方曲目在已启用音源中暂无可用直链）",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                            )
                                         }
                                     }
                                 }

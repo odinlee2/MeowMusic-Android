@@ -10,5 +10,12 @@ interface MusicSourceAdapter {
     fun probeTrack(http: EngineHttpClient, track: SongTrack): SongTrack = track
     fun resolveDirectUrl(http: EngineHttpClient, track: SongTrack): SongTrack
     fun fetchCoverUrl(http: EngineHttpClient, track: SongTrack): String = track.coverUrl
+    fun findAlbumId(http: EngineHttpClient, albumName: String, artistName: String): String = ""
+    fun fetchAlbumTracks(
+        http: EngineHttpClient,
+        albumId: String,
+        albumNameHint: String = "",
+        artistHint: String = ""
+    ): List<SongTrack> = emptyList()
     fun downloadHeaders(): Map<String, String> = emptyMap()
 }

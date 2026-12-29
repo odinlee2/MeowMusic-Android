@@ -116,8 +116,10 @@ object QqSource : MusicSourceAdapter {
         runCatching {
             val root = json.parseToJsonElement(resp.bodyText).jsonObject
             val mod = root["$MOD_SEARCH.$METH_SEARCH"] as? JsonObject ?: return out to -1
-            val data = mod["data"] as? JsonObject ?: return out to -1
-            lastCode = data["code"]?.jsonPrimitive?.intOrNull ?: 0
+            val modCode = mod["code"]?.jsonPrimitive?.intOrNull ?: 0
+            val data = mod["data"] as? JsonObject ?: return out to (if (modCode != 0) modCode else -1)
+            val dataCode = data["code"]?.jsonPrimitive?.intOrNull ?: 0
+            lastCode = if (modCode != 0) modCode else dataCode
             if (lastCode != 0) return out to lastCode
             val items = (data["body"] as? JsonObject)?.get("item_song") as? JsonArray ?: return out to 0
             for (elem in items) {
@@ -157,6 +159,7 @@ object QqSource : MusicSourceAdapter {
                     name = s["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     artist = artist,
                     album = album,
+                    albumId = albumMid,
                     durationSec = s["interval"]?.jsonPrimitive?.intOrNull ?: 0,
                     ext = ext,
                     sizeBytes = sizeBytes,
@@ -255,6 +258,86 @@ object QqSource : MusicSourceAdapter {
         return track.copy(
             probeState = if (track.sizeBytes > 0L && track.ext.isNotBlank()) ProbeState.READY else ProbeState.NO_LINK
         )
+    }
+
+    override fun fetchAlbumTracks(
+        http: EngineHttpClient,
+        albumId: String,
+        albumNameHint: String,
+        artistHint: String
+    ): List<SongTrack> {
+        val mid = albumId.trim()
+        if (mid.isEmpty()) return emptyList()
+        val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=${EngineHttpClient.urlEncode(mid)}&format=json&inCharset=utf8&outCharset=utf-8"
+        val resp = http.get(url, baseHeaders)
+        if (!resp.isOk) return emptyList()
+        return parseAlbumInfoBody(resp.bodyText, mid, albumNameHint, artistHint)
+    }
+
+    fun parseAlbumInfoBody(
+        body: String,
+        albumMidFallback: String = "",
+        albumNameHint: String = "",
+        artistHint: String = ""
+    ): List<SongTrack> {
+        val out = mutableListOf<SongTrack>()
+        runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            if (root["code"]?.jsonPrimitive?.intOrNull != 0) return out
+            val data = root["data"] as? JsonObject ?: return out
+            val albumName = data["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { albumNameHint } ?: albumNameHint
+            val aMid = data["mid"]?.jsonPrimitive?.contentOrNull?.ifBlank { albumMidFallback } ?: albumMidFallback
+            val cover = coverFromAlbumMid(aMid)
+            val list = data["list"] as? JsonArray ?: return out
+            val albumTiers = listOf(
+                Triple("F000", "flac", "sizeflac"),
+                Triple("A000", "ape", "sizeape"),
+                Triple("M800", "mp3", "size320"),
+                Triple("O600", "ogg", "sizeogg"),
+                Triple("M500", "mp3", "size128")
+            )
+            for (elem in list) {
+                val s = elem as? JsonObject ?: continue
+                val songMid = s["songmid"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val songName = s["songname"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (songMid.isBlank() || songName.isBlank()) continue
+                val artist = (s["singer"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+                    ?.filter { it.isNotBlank() }
+                    ?.joinToString("/")
+                    .orEmpty()
+                    .ifBlank { artistHint }
+                val payDown = (s["pay"] as? JsonObject)?.get("paydownload")?.jsonPrimitive?.intOrNull ?: 0
+                var prefix = ""
+                var ext = ""
+                var sizeBytes = 0L
+                if (payDown == 0) {
+                    for ((p, e, key) in albumTiers) {
+                        val sz = s[key]?.jsonPrimitive?.longOrNull ?: 0L
+                        if (sz > 0L) {
+                            prefix = p
+                            ext = e
+                            sizeBytes = sz
+                            break
+                        }
+                    }
+                }
+                out += SongTrack(
+                    id = "$songMid#$prefix",
+                    name = songName,
+                    artist = artist,
+                    album = s["albumname"]?.jsonPrimitive?.contentOrNull?.ifBlank { albumName } ?: albumName,
+                    albumId = aMid,
+                    durationSec = s["interval"]?.jsonPrimitive?.intOrNull ?: 0,
+                    ext = ext,
+                    sizeBytes = sizeBytes,
+                    source = SourceId.QQ,
+                    coverUrl = cover,
+                    probeState = ProbeState.PROBING
+                )
+            }
+        }
+        return out
     }
 
     override fun resolveDirectUrl(http: EngineHttpClient, track: SongTrack): SongTrack {

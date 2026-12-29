@@ -10,6 +10,7 @@ import com.lenomusic.android.data.LibraryScanReport
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.PlaybackUiState
 import com.lenomusic.engine.library.LibraryAudioItem
+import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadTaskItem
 import com.lenomusic.engine.model.FileConflictPolicy
@@ -23,6 +24,7 @@ import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.TrackLanguage
 import com.lenomusic.engine.playlist.MatchCandidate
 import com.lenomusic.engine.playlist.MatchedImportRow
+import com.lenomusic.engine.search.AlbumCompletionState
 import com.lenomusic.engine.template.NameTemplateEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -79,7 +81,8 @@ data class SearchUiState(
     val snapshot: SearchSnapshot = SearchSnapshot(),
     val showHiddenRows: Boolean = false,
     val multiSelectMode: Boolean = false,
-    val selectedKeys: Set<String> = emptySet()
+    val selectedKeys: Set<String> = emptySet(),
+    val completedAlbums: Map<String, AlbumCompletionState> = emptyMap()
 )
 
 data class PlaylistImportUiState(
@@ -181,6 +184,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchJob: Job? = null
     private var importMatchJob: Job? = null
+    private val albumCompletionJobs = mutableMapOf<String, Job>()
 
     init {
         viewModelScope.launch {
@@ -215,9 +219,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun jumpToAlbumOf(track: SongTrack) {
-        val alb = track.album.trim().ifBlank { "单曲合集" }
+        val albKey = TrackClassifier.normalizeAlbumKeyTitle(track.album)
         val primaryArtist = TrackClassifier.splitArtists(track.artist).first()
-        val key = "${alb.lowercase()}|${primaryArtist.lowercase()}"
+        val key = "$albKey|${primaryArtist.lowercase()}"
         _showNowPlaying.value = false
         navigateLibrary(LibraryRoute.AlbumDetail(key))
     }
@@ -325,13 +329,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 query = q,
                 multiSelectMode = false,
                 selectedKeys = emptySet(),
-                showHiddenRows = false
+                showHiddenRows = false,
+                completedAlbums = emptyMap()
             )
         }
+        albumCompletionJobs.values.forEach { it.cancel() }
+        albumCompletionJobs.clear()
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             repository.search(q, cfg.enabledSources, cfg.limitPerSource).collect { snap ->
                 _searchState.update { it.copy(snapshot = snap) }
+            }
+        }
+    }
+
+    fun completeSearchAlbum(
+        album: AlbumGroup,
+        seedTracksWithAlternates: List<SongTrack>,
+        autoDownloadAfter: Boolean = false
+    ) {
+        val existing = _searchState.value.completedAlbums[album.key]
+        if (existing != null && existing.completed) {
+            if (autoDownloadAfter) {
+                val target = existing.tracks.ifEmpty { album.tracks }
+                downloadCategoryGroup(target, "专辑《${album.title}》", DownloadFolderMode.BY_ARTIST_ALBUM)
+            }
+            return
+        }
+        if (existing != null && existing.inProgress && !autoDownloadAfter) return
+
+        val cfg = settings.value
+        if (cfg.enabledSources.isEmpty()) {
+            _snackbarMessages.tryEmit("请至少勾选一个搜索音源")
+            return
+        }
+        if (autoDownloadAfter) {
+            _snackbarMessages.tryEmit("正在补全《${album.title}》整张专辑后再批量下载…")
+        }
+
+        albumCompletionJobs.remove(album.key)?.cancel()
+        albumCompletionJobs[album.key] = viewModelScope.launch {
+            var lastState: AlbumCompletionState? = null
+            repository.completeAlbum(
+                albumKey = album.key,
+                albumTitle = album.title,
+                artistName = album.artist,
+                seedTracks = seedTracksWithAlternates,
+                enabledSources = cfg.enabledSources
+            ).collect { st ->
+                lastState = st
+                _searchState.update { cur ->
+                    cur.copy(completedAlbums = cur.completedAlbums + (album.key to st))
+                }
+            }
+            val finalState = lastState
+            if (autoDownloadAfter && finalState != null && finalState.completed) {
+                val target = finalState.tracks.ifEmpty { album.tracks }
+                downloadCategoryGroup(target, "专辑《${album.title}》", DownloadFolderMode.BY_ARTIST_ALBUM)
             }
         }
     }

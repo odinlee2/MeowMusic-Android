@@ -1,6 +1,7 @@
 package com.lenomusic.engine.sources
 
 import com.lenomusic.engine.crypto.NeteaseCrypto
+import com.lenomusic.engine.matching.TrackMatchScorer
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
@@ -68,6 +69,7 @@ object NeteaseSource : MusicSourceAdapter {
                 }?.filter { it.isNotBlank() }?.joinToString("/").orEmpty()
                 val albumObj = (d["album"] as? JsonObject) ?: (d["al"] as? JsonObject)
                 val album = albumObj?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val albumId = albumObj?.get("id")?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }?.toString().orEmpty()
                 val durationMs = d["duration"]?.jsonPrimitive?.longOrNull
                     ?: d["dt"]?.jsonPrimitive?.longOrNull
                     ?: 0L
@@ -76,6 +78,7 @@ object NeteaseSource : MusicSourceAdapter {
                     name = d["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     artist = artist,
                     album = album,
+                    albumId = albumId,
                     durationSec = (durationMs / 1000L).toInt(),
                     source = SourceId.NETEASE,
                     probeState = ProbeState.PROBING
@@ -187,6 +190,94 @@ object NeteaseSource : MusicSourceAdapter {
             track.copy(directUrl = link, ext = track.ext.ifBlank { "mp3" }, probeState = ProbeState.READY)
         } else {
             track.copy(probeState = ProbeState.NO_LINK)
+        }
+    }
+
+    override fun findAlbumId(http: EngineHttpClient, albumName: String, artistName: String): String {
+        val cleanAlbum = albumName.trim()
+        if (cleanAlbum.isEmpty() || cleanAlbum == "单曲合集") return ""
+        val q = listOf(cleanAlbum, artistName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        val payload = buildJsonObject {
+            put("s", q)
+            put("type", "10")
+            put("limit", "8")
+            put("offset", "0")
+        }.toString()
+        val resp = http.postForm(BASE + SEARCH_PATH, NeteaseCrypto.weapiBody(payload), baseHeaders)
+        if (!resp.isOk) return ""
+        return runCatching {
+            val root = json.parseToJsonElement(resp.bodyText).jsonObject
+            if (root["code"]?.jsonPrimitive?.intOrNull != 200) return ""
+            val albums = (root["result"] as? JsonObject)?.get("albums") as? JsonArray ?: return ""
+            for (elem in albums) {
+                val a = elem as? JsonObject ?: continue
+                val id = a["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }?.toString() ?: continue
+                val name = a["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val artist = (a["artist"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (!TrackMatchScorer.similarTitle(name, cleanAlbum)) continue
+                if (artistName.isNotBlank() && artist.isNotBlank() && !TrackMatchScorer.artistMatch(artist, artistName)) continue
+                return id
+            }
+            ""
+        }.getOrDefault("")
+    }
+
+    override fun fetchAlbumTracks(
+        http: EngineHttpClient,
+        albumId: String,
+        albumNameHint: String,
+        artistHint: String
+    ): List<SongTrack> {
+        val aid = albumId.trim()
+        if (aid.isEmpty()) return emptyList()
+        val resp = http.get("$BASE/api/v1/album/$aid", baseHeaders)
+        if (!resp.isOk) return emptyList()
+        val tracks = mutableListOf<SongTrack>()
+        val ids = mutableListOf<String>()
+        runCatching {
+            val root = json.parseToJsonElement(resp.bodyText).jsonObject
+            val albObj = root["album"] as? JsonObject
+            val albName = albObj?.get("name")?.jsonPrimitive?.contentOrNull?.ifBlank { albumNameHint } ?: albumNameHint
+            val albPic = coverWithSize(albObj?.get("picUrl")?.jsonPrimitive?.contentOrNull.orEmpty(), 500)
+            val songs = root["songs"] as? JsonArray ?: return emptyList()
+            for (elem in songs) {
+                val s = elem as? JsonObject ?: continue
+                val sid = s["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }?.toString() ?: continue
+                val title = s["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (title.isBlank()) continue
+                val artist = ((s["ar"] as? JsonArray) ?: (s["artists"] as? JsonArray))
+                    ?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+                    ?.filter { it.isNotBlank() }
+                    ?.joinToString("/")
+                    .orEmpty()
+                    .ifBlank { artistHint }
+                val alObj = (s["al"] as? JsonObject) ?: (s["album"] as? JsonObject)
+                val songPic = coverWithSize(alObj?.get("picUrl")?.jsonPrimitive?.contentOrNull.orEmpty(), 500)
+                    .ifBlank { albPic }
+                val durMs = s["dt"]?.jsonPrimitive?.longOrNull ?: s["duration"]?.jsonPrimitive?.longOrNull ?: 0L
+                tracks += SongTrack(
+                    id = sid,
+                    name = title,
+                    artist = artist,
+                    album = alObj?.get("name")?.jsonPrimitive?.contentOrNull?.ifBlank { albName } ?: albName,
+                    albumId = aid,
+                    durationSec = (durMs / 1000L).toInt(),
+                    source = SourceId.NETEASE,
+                    coverUrl = songPic,
+                    probeState = ProbeState.PROBING
+                )
+                ids += sid
+            }
+        }
+        if (tracks.isEmpty()) return emptyList()
+        val sizes = batchSizes(http, ids)
+        return tracks.map { t ->
+            val sz = sizes[t.id] ?: 0L
+            t.copy(
+                ext = if (sz > 0L) "mp3" else "",
+                sizeBytes = sz,
+                probeState = ProbeState.PROBING
+            )
         }
     }
 

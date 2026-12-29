@@ -1,6 +1,7 @@
 package com.lenomusic.engine.sources
 
 import com.lenomusic.engine.crypto.QqCrypto
+import com.lenomusic.engine.matching.TrackMatchScorer
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
@@ -86,6 +87,7 @@ object KugouSource : MusicSourceAdapter {
                     name = s["songname"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     artist = s["singername"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     album = s["album_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    albumId = s["album_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     durationSec = s["duration"]?.jsonPrimitive?.intOrNull ?: 0,
                     ext = ext,
                     sizeBytes = sizeBytes,
@@ -222,6 +224,93 @@ object KugouSource : MusicSourceAdapter {
         } else {
             track.copy(probeState = ProbeState.NO_LINK)
         }
+    }
+
+    override fun findAlbumId(http: EngineHttpClient, albumName: String, artistName: String): String {
+        val cleanAlbum = albumName.trim()
+        if (cleanAlbum.isEmpty() || cleanAlbum == "单曲合集") return ""
+        val kw = listOf(cleanAlbum, artistName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        val q = EngineHttpClient.buildQuery(
+            mapOf("format" to "json", "keyword" to kw, "page" to "1", "pagesize" to "8")
+        )
+        val resp = http.get("https://mobilecdn.kugou.com/api/v3/search/album?$q")
+        if (!resp.isOk) return ""
+        return runCatching {
+            val root = json.parseToJsonElement(resp.bodyText).jsonObject
+            val list = (root["data"] as? JsonObject)?.get("info") as? JsonArray ?: return ""
+            for (elem in list) {
+                val a = elem as? JsonObject ?: continue
+                val id = a["albumid"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }?.toString() ?: continue
+                val name = a["albumname"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val singer = a["singername"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val count = a["songcount"]?.jsonPrimitive?.intOrNull ?: 0
+                if (count > 80) continue // avoid massive DJ / compilation dumps
+                if (!TrackMatchScorer.similarTitle(name, cleanAlbum)) continue
+                if (artistName.isNotBlank() && singer.isNotBlank() && !TrackMatchScorer.artistMatch(singer, artistName)) continue
+                return id
+            }
+            ""
+        }.getOrDefault("")
+    }
+
+    override fun fetchAlbumTracks(
+        http: EngineHttpClient,
+        albumId: String,
+        albumNameHint: String,
+        artistHint: String
+    ): List<SongTrack> {
+        val aid = albumId.trim()
+        if (aid.isEmpty() || aid == "0") return emptyList()
+        val resp = http.get("https://mobilecdn.kugou.com/api/v3/album/song?albumid=$aid&page=1&pagesize=100&format=json")
+        if (!resp.isOk) return emptyList()
+        val rows = mutableListOf<SongTrack>()
+        runCatching {
+            val root = json.parseToJsonElement(resp.bodyText).jsonObject
+            val info = (root["data"] as? JsonObject)?.get("info") as? JsonArray ?: return emptyList()
+            for (elem in info) {
+                val s = elem as? JsonObject ?: continue
+                val h128 = s["hash"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (h128.isBlank()) continue
+                var id = h128
+                var ext = ""
+                var sizeBytes = 0L
+                when {
+                    tierOk(s, "sqhash", "sqfilesize", "pay_type_sq", "price_sq", "sqprivilege") -> {
+                        id = s["sqhash"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        ext = "flac"
+                        sizeBytes = s["sqfilesize"]?.jsonPrimitive?.longOrNull ?: 0L
+                    }
+                    tierOk(s, "320hash", "320filesize", "pay_type_320", "price_320", "320privilege") -> {
+                        id = s["320hash"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        ext = "mp3"
+                        sizeBytes = s["320filesize"]?.jsonPrimitive?.longOrNull ?: 0L
+                    }
+                    tierOk(s, "hash", "filesize", "pay_type", "price", "privilege") -> {
+                        id = h128
+                        ext = "mp3"
+                        sizeBytes = s["filesize"]?.jsonPrimitive?.longOrNull ?: 0L
+                    }
+                }
+                val filename = s["filename"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val sep = filename.indexOf(" - ")
+                val parsedArtist = if (sep > 0) filename.substring(0, sep).trim() else artistHint
+                val parsedTitle = if (sep > 0) filename.substring(sep + 3).trim() else filename.trim()
+                if (parsedTitle.isBlank()) continue
+                rows += SongTrack(
+                    id = id,
+                    name = parsedTitle,
+                    artist = parsedArtist.ifBlank { artistHint },
+                    album = albumNameHint,
+                    albumId = aid,
+                    durationSec = s["duration"]?.jsonPrimitive?.intOrNull ?: 0,
+                    ext = ext,
+                    sizeBytes = sizeBytes,
+                    source = SourceId.KUGOU,
+                    probeState = if (ext.isNotBlank() && sizeBytes > 0L) ProbeState.READY else ProbeState.PROBING
+                )
+            }
+        }
+        return rows
     }
 
     override fun fetchCoverUrl(http: EngineHttpClient, track: SongTrack): String {

@@ -1,6 +1,7 @@
 package com.lenomusic.engine.sources
 
 import com.lenomusic.engine.crypto.KuwoDes
+import com.lenomusic.engine.matching.TrackMatchScorer
 import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
@@ -84,6 +85,7 @@ object KuwoSource : MusicSourceAdapter {
                         name = d["SONGNAME"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         artist = d["ARTIST"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         album = d["ALBUM"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        albumId = d["ALBUMID"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         durationSec = d["DURATION"]?.jsonPrimitive?.intOrNull ?: 0,
                         ext = ext,
                         sizeBytes = sizeBytes,
@@ -121,20 +123,24 @@ object KuwoSource : MusicSourceAdapter {
         return parseSearchBody(resp.bodyText)
     }
 
-    private fun linkOk(http: EngineHttpClient, link: String, wantFlac: Boolean): Boolean {
+    private fun probeLinkWithSize(http: EngineHttpClient, link: String, wantFlac: Boolean): Long {
         val ext = FormatUtils.extFromUrl(link)
-        if (link.isBlank() || ext.isEmpty()) return false
-        if (wantFlac && ext != "flac") return false
+        if (link.isBlank() || ext.isEmpty()) return -1L
+        if (wantFlac && ext != "flac") return -1L
         val resp = http.get(link, headers = mapOf("Range" to "bytes=0-63"))
-        if (!resp.isOk) return false
+        if (!resp.isOk) return -1L
         val total = if (resp.code == 206) {
             FormatUtils.parseContentRangeTotal(resp.header("content-range"))
         } else {
-            resp.bodyBytes.size.toLong()
+            resp.header("content-length").toLongOrNull() ?: resp.bodyBytes.size.toLong()
         }
-        if (total > 0L && (total < MIN_AUDIO_BYTES || isTrialPreviewSize(total))) return false
-        return FormatUtils.isAudioHeaderValid(resp.bodyBytes, wantFlac)
+        if (total > 0L && (total < MIN_AUDIO_BYTES || isTrialPreviewSize(total))) return -1L
+        if (!FormatUtils.isAudioHeaderValid(resp.bodyBytes, wantFlac)) return -1L
+        return if (total > 0L) total else 0L
     }
+
+    private fun linkOk(http: EngineHttpClient, link: String, wantFlac: Boolean): Boolean =
+        probeLinkWithSize(http, link, wantFlac) >= 0L
 
     private fun signedUrl(http: EngineHttpClient, songId: String, fmt: String): String {
         val br = when (fmt) {
@@ -201,6 +207,105 @@ object KuwoSource : MusicSourceAdapter {
             if (link.startsWith("http") && linkOk(http, link, false)) return link
         }
         return ""
+    }
+
+    override fun probeTrack(http: EngineHttpClient, track: SongTrack): SongTrack {
+        if (track.isDownloadable) return track
+        val resolved = resolveDirectUrl(http, track)
+        if (!resolved.directUrl.startsWith("http")) return track.copy(probeState = ProbeState.NO_LINK)
+        val ext = resolved.ext.ifBlank { FormatUtils.extFromUrl(resolved.directUrl).ifBlank { "mp3" } }
+        val size = if (resolved.sizeBytes > 0L) {
+            resolved.sizeBytes
+        } else {
+            val probed = probeLinkWithSize(http, resolved.directUrl, ext == "flac")
+            if (probed > 0L) probed else ThirdPartyResolver.remoteContentLength(http, resolved.directUrl)
+        }
+        return resolved.copy(
+            ext = ext,
+            sizeBytes = size,
+            probeState = if (size > 0L) ProbeState.READY else ProbeState.NO_LINK
+        )
+    }
+
+    override fun findAlbumId(http: EngineHttpClient, albumName: String, artistName: String): String {
+        val cleanAlbum = albumName.trim()
+        if (cleanAlbum.isEmpty() || cleanAlbum == "单曲合集") return ""
+        val kw = listOf(cleanAlbum, artistName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        val hits = search(http, kw, 10)
+        val matched = hits.firstOrNull { t ->
+            t.albumId.isNotBlank() &&
+                t.albumId != "0" &&
+                TrackMatchScorer.similarTitle(t.album, cleanAlbum) &&
+                (artistName.isBlank() || t.artist.isBlank() || TrackMatchScorer.artistMatch(t.artist, artistName))
+        }
+        return matched?.albumId.orEmpty()
+    }
+
+    override fun fetchAlbumTracks(
+        http: EngineHttpClient,
+        albumId: String,
+        albumNameHint: String,
+        artistHint: String
+    ): List<SongTrack> {
+        val aid = albumId.trim()
+        if (aid.isEmpty()) return emptyList()
+        val resp = http.get(
+            url = "http://wapi.kuwo.cn/api/www/album/albumInfo?albumId=$aid&pn=1&rn=100&httpsStatus=1",
+            headers = mapOf(
+                "Cookie" to "kw_token=hideme",
+                "csrf" to "hideme",
+                "Referer" to "https://www.kuwo.cn/"
+            )
+        )
+        if (!resp.isOk) return emptyList()
+        return parseAlbumInfoBody(resp.bodyText, aid, albumNameHint, artistHint)
+    }
+
+    fun parseAlbumInfoBody(
+        body: String,
+        albumIdFallback: String = "",
+        albumNameHint: String = "",
+        artistHint: String = ""
+    ): List<SongTrack> {
+        val out = mutableListOf<SongTrack>()
+        runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            if (root["code"]?.jsonPrimitive?.intOrNull != 200) return out
+            val data = root["data"] as? JsonObject ?: return out
+            val albumName = data["album"]?.jsonPrimitive?.contentOrNull?.ifBlank { albumNameHint } ?: albumNameHint
+            val albumPic = data["pic"]?.jsonPrimitive?.contentOrNull.orEmpty().replace("/300/", "/500/").replace("/120/", "/500/")
+            val list = data["musicList"] as? JsonArray ?: return out
+            for (elem in list) {
+                val s = elem as? JsonObject ?: continue
+                val rid = s["rid"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: s["musicrid"]?.jsonPrimitive?.contentOrNull.orEmpty().removePrefix("MUSIC_")
+                if (rid.isBlank()) continue
+                val name = s["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (name.isBlank()) continue
+                val artist = s["artist"]?.jsonPrimitive?.contentOrNull?.ifBlank { artistHint } ?: artistHint
+                val alb = s["album"]?.jsonPrimitive?.contentOrNull?.ifBlank { albumName } ?: albumName
+                val aid = s["albumid"]?.jsonPrimitive?.contentOrNull?.ifBlank { albumIdFallback } ?: albumIdFallback
+                val pic = s["pic"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    .ifBlank { s["albumpic"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+                    .ifBlank { albumPic }
+                    .replace("/120/", "/500/")
+                val dur = s["duration"]?.jsonPrimitive?.intOrNull ?: 0
+                out += SongTrack(
+                    id = rid,
+                    name = name,
+                    artist = artist,
+                    album = alb,
+                    albumId = aid,
+                    durationSec = dur,
+                    ext = "",
+                    sizeBytes = 0L,
+                    source = SourceId.KUWO,
+                    coverUrl = pic,
+                    probeState = ProbeState.PROBING
+                )
+            }
+        }
+        return out
     }
 
     override fun resolveDirectUrl(http: EngineHttpClient, track: SongTrack): SongTrack {
