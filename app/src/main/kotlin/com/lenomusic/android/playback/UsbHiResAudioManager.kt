@@ -15,17 +15,25 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class AudioOutputMode(val label: String) {
-    BIT_PERFECT_USB("USB Bit-Perfect 直通（已绕过 SRC）"),
-    HIRES_MATCHED_USB("USB 高精直出（HAL 未开放 Bit-Perfect）"),
-    HIRES_FLOAT_PIPELINE("高精 32-bit 浮点直出"),
-    SYSTEM_MIXER("Android 系统标准混音")
+    USB_EXCLUSIVE_DIRECT("USB 独占 · Bit-Perfect 原码直出（DSP 物理旁路）"),
+    USB_EXCLUSIVE_DSP("USB 独占 · 64-bit DSP（PEQ / 卷积）· 零安卓 SRC"),
+    BIT_PERFECT_USB("USB Bit-Perfect 独占直通"),
+    HIRES_MATCHED_USB("USB 高精直通（原生采样率匹配）"),
+    HIRES_FLOAT_PIPELINE("高精浮点直出（零重采样管线）"),
+    SYSTEM_MIXER("系统默认混音")
 }
 
 data class AudioPathSnapshot(
@@ -39,6 +47,23 @@ data class AudioPathSnapshot(
     val usbDeviceName: String = "",
     val usbSupportedSampleRates: List<Int> = emptyList(),
     val halExposesBitPerfect: Boolean = false,
+    val usbExclusiveReady: Boolean = false,
+    val usbExclusiveStreaming: Boolean = false,
+    val usbNeedsPermission: Boolean = false,
+    val usbUacVersionLabel: String = "",
+    val usbAsyncFeedbackLocked: Boolean = false,
+    val usbAsyncFeedbackHz: Int = 0,
+    val usbVolumeControlLabel: String = "",
+    val dspBitPerfectBypass: Boolean = true,
+    val dspActive: Boolean = false,
+    val dspPeqActive: Boolean = false,
+    val dspConvolverActive: Boolean = false,
+    val dspAutoPreampDb: Double = 0.0,
+    val dspTotalPreampDb: Double = 0.0,
+    val dspActiveIrName: String = "",
+    val dspIrOriginalRateHz: Int = 0,
+    val dspIrAlignedRateHz: Int = 0,
+    val dspIrChannels: Int = 0,
     val sourceCodec: String = "",
     val sourceSampleRateHz: Int = 0,
     val sourceBitDepth: Int = 0,
@@ -46,7 +71,7 @@ data class AudioPathSnapshot(
     val negotiatedSampleRateHz: Int = 0,
     val negotiatedEncodingLabel: String = "",
     val outputMode: AudioOutputMode = AudioOutputMode.HIRES_FLOAT_PIPELINE,
-    val diagnosticMessage: String = "未检测到 USB 小尾巴，当前走 32-bit 零重采样高精管线"
+    val diagnosticMessage: String = ""
 ) {
     val sourceSpecLabel: String
         get() {
@@ -62,11 +87,7 @@ data class AudioPathSnapshot(
     companion object {
         fun formatKhz(hz: Int): String {
             if (hz <= 0) return "-- kHz"
-            return if (hz % 1000 == 0) {
-                "${hz / 1000} kHz"
-            } else {
-                "%.1f kHz".format(hz / 1000.0)
-            }
+            return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format("%.1f kHz", hz / 1000.0)
         }
 
         fun percentToStreamIndex(percent: Int, maxIndex: Int): Int {
@@ -88,12 +109,9 @@ data class AudioPathSnapshot(
     }
 }
 
-/**
- * Pure selection logic for Android 14+ AudioMixerAttributes (testable without Android framework).
- */
 data class MixerCandidate(
     val index: Int,
-    val sampleRateHz: Int,
+    val sampleRate: Int,
     val bitDepth: Int,
     val isBitPerfect: Boolean
 )
@@ -105,7 +123,7 @@ object BitPerfectMatcher {
         sourceBitDepth: Int
     ): MixerCandidate? {
         if (candidates.isEmpty()) return null
-        val targetRate = if (sourceSampleRateHz > 0) sourceSampleRateHz else 44_100
+        val targetRate = if (sourceSampleRateHz > 0) sourceSampleRateHz else 44100
         val targetBits = if (sourceBitDepth > 0) sourceBitDepth else 16
 
         fun rateTier(rate: Int): Int = when {
@@ -124,8 +142,8 @@ object BitPerfectMatcher {
         return candidates.minWithOrNull(
             compareBy<MixerCandidate>(
                 { if (it.isBitPerfect) 0 else 1 },
-                { rateTier(it.sampleRateHz) },
-                { kotlin.math.abs(it.sampleRateHz - targetRate) },
+                { rateTier(it.sampleRate) },
+                { abs(it.sampleRate - targetRate) },
                 { bitTier(it.bitDepth) },
                 { -it.bitDepth }
             )
@@ -133,13 +151,12 @@ object BitPerfectMatcher {
     }
 }
 
-/**
- * Manages USB DAC detection, Android 14+ Bit-Perfect USB audio mixer negotiation,
- * and per-device media volume memory (auto-restores saved volume on dongle plug-in with ear-protection cap).
- */
 class UsbHiResAudioManager(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val exclusiveController: UsbExclusiveDacController = UsbExclusiveDacController(context)
 
     private val mediaAudioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -149,29 +166,20 @@ class UsbHiResAudioManager(private val context: Context) {
     private val _snapshot = MutableStateFlow(AudioPathSnapshot())
     val snapshot: StateFlow<AudioPathSnapshot> = _snapshot.asStateFlow()
 
-    @Volatile
-    private var activeUsbDevice: AudioDeviceInfo? = null
-    @Volatile
-    private var activeRouteKey: String = "speaker"
-    @Volatile
-    private var bypassEnabled: Boolean = true
-    @Volatile
-    private var fixedDigitalVolume: Boolean = false
-    @Volatile
-    private var rememberDeviceVolume: Boolean = true
-    @Volatile
-    private var savedDeviceVolumes: Map<String, Int> = emptyMap()
-    @Volatile
-    private var suppressVolumeSaveUntilMs: Long = 0L
+    @Volatile private var activeUsbDevice: AudioDeviceInfo? = null
+    @Volatile private var activeRouteKey: String = "speaker"
+    @Volatile private var bypassEnabled: Boolean = true
+    @Volatile private var fixedDigitalVolume: Boolean = false
+    @Volatile private var rememberDeviceVolume: Boolean = true
+    @Volatile private var savedDeviceVolumes: Map<String, Int> = emptyMap()
+    @Volatile private var suppressVolumeSaveUntilMs: Long = 0L
+    @Volatile private var preferencesInitialized: Boolean = false
+    @Volatile private var currentVolumePct: Int = 50
 
-    @Volatile
-    private var lastSourceCodec: String = ""
-    @Volatile
-    private var lastSourceRate: Int = 0
-    @Volatile
-    private var lastSourceBits: Int = 0
-    @Volatile
-    private var lastSourceChannels: Int = 2
+    @Volatile private var lastSourceCodec: String = ""
+    @Volatile private var lastSourceRate: Int = 0
+    @Volatile private var lastSourceBits: Int = 0
+    @Volatile private var lastSourceChannels: Int = 2
 
     private var pendingRestoreRunnable: Runnable? = null
 
@@ -181,10 +189,12 @@ class UsbHiResAudioManager(private val context: Context) {
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            exclusiveController.refreshDeviceState(false)
             refreshUsbDeviceAndNegotiate(allowVolumeRestore = true)
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            exclusiveController.refreshDeviceState(false)
             refreshUsbDeviceAndNegotiate(allowVolumeRestore = true)
         }
     }
@@ -195,6 +205,8 @@ class UsbHiResAudioManager(private val context: Context) {
             val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
             if (stream != AudioManager.STREAM_MUSIC) return
             val pct = readCurrentSystemVolumePercent()
+            currentVolumePct = pct
+            exclusiveController.setVolumePercent(pct)
             _snapshot.update { it.copy(currentVolumePercent = pct) }
             if (rememberDeviceVolume && System.currentTimeMillis() >= suppressVolumeSaveUntilMs) {
                 val key = activeRouteKey
@@ -205,14 +217,25 @@ class UsbHiResAudioManager(private val context: Context) {
     }
 
     init {
+        currentVolumePct = readCurrentSystemVolumePercent()
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
-        val filter = IntentFilter(ACTION_VOLUME_CHANGED)
-        ContextCompat.registerReceiver(context, volumeReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(
+            context,
+            volumeReceiver,
+            IntentFilter(ACTION_VOLUME_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        scope.launch {
+            exclusiveController.state.collect { exc ->
+                val allowRestore = exc.phase == UsbExclusivePhase.READY_IDLE ||
+                    exc.phase == UsbExclusivePhase.NEEDS_PERMISSION
+                refreshUsbDeviceAndNegotiate(allowVolumeRestore = allowRestore)
+            }
+        }
         refreshUsbDeviceAndNegotiate(allowVolumeRestore = false)
     }
 
-    @Volatile
-    private var preferencesInitialized: Boolean = false
+    fun requestUsbExclusivePermission(): Boolean = exclusiveController.requestUsbPermission()
 
     fun updatePreferences(
         bypass: Boolean,
@@ -224,7 +247,6 @@ class UsbHiResAudioManager(private val context: Context) {
         val prevFixed = fixedDigitalVolume
         val firstInit = !preferencesInitialized
         preferencesInitialized = true
-
         bypassEnabled = bypass
         fixedDigitalVolume = fixedVolume
         rememberDeviceVolume = rememberVolume
@@ -233,26 +255,21 @@ class UsbHiResAudioManager(private val context: Context) {
         if (prevBypass && !bypass) {
             clearBitPerfectOnCurrentDevice()
         }
-
-        // Only renegotiate USB audio mixer / preferred device when bypass/fixedVolume changes or on first init.
-        // Volume memory updates must NOT re-trigger setPreferredAudioDevice or mixer renegotiation!
-        if (firstInit || prevBypass != bypass || prevFixed != fixedVolume) {
-            runOnMain { refreshUsbDeviceAndNegotiate(allowVolumeRestore = false) }
-        } else {
+        val routeVol = savedDeviceVolumes[activeRouteKey] ?: currentVolumePct
+        if (!firstInit && prevBypass == bypass && prevFixed == fixedVolume) {
             _snapshot.update { it.copy(rememberDeviceVolume = rememberVolume) }
+            return
         }
-    }
-
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
-        } else {
-            mainHandler.post(block)
+        runOnMain {
+            exclusiveController.updatePreferences(bypass, fixedVolume, routeVol)
+            refreshUsbDeviceAndNegotiate(allowVolumeRestore = false)
         }
     }
 
     fun setCurrentDeviceVolumePercent(percent: Int) {
         val clamped = percent.coerceIn(0, 100)
+        currentVolumePct = clamped
+        exclusiveController.setVolumePercent(clamped)
         applySystemVolumePercent(clamped, showUi = false)
         val key = activeRouteKey
         _snapshot.update { it.copy(currentVolumePercent = clamped) }
@@ -277,6 +294,14 @@ class UsbHiResAudioManager(private val context: Context) {
 
     fun currentUsbDevice(): AudioDeviceInfo? = activeUsbDevice
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun readCurrentSystemVolumePercent(): Int {
         val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -284,84 +309,185 @@ class UsbHiResAudioManager(private val context: Context) {
     }
 
     private fun applySystemVolumePercent(percent: Int, showUi: Boolean = false) {
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val idx = AudioPathSnapshot.percentToStreamIndex(percent, max)
+        val targetIdx = AudioPathSnapshot.percentToStreamIndex(
+            percent,
+            audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        )
         suppressVolumeSaveUntilMs = System.currentTimeMillis() + 900L
-        val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
         runCatching {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, idx, flags)
+            audioManager.setStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                targetIdx,
+                if (showUi) AudioManager.FLAG_SHOW_UI else 0
+            )
         }
     }
 
-    private fun detectActiveRoute(usb: AudioDeviceInfo?): Pair<String, String> {
-        if (usb != null) {
-            val name = usb.productName?.toString()?.trim().orEmpty().ifBlank { "USB Audio DAC" }
+    private fun detectActiveRoute(usbAudioInfo: AudioDeviceInfo?, exc: UsbExclusiveState): Pair<String, String> {
+        if (exc.phase != UsbExclusivePhase.NO_DEVICE && exc.deviceName.isNotBlank()) {
+            return "usb:${exc.deviceName}" to "USB 小尾巴 · ${exc.deviceName}"
+        }
+        if (usbAudioInfo != null) {
+            val name = usbAudioInfo.productName?.toString()?.trim().orEmpty().ifBlank { "USB Audio DAC" }
             return "usb:$name" to "USB 小尾巴 · $name"
         }
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val bt = outputs.firstOrNull {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val hasBt = devices.any {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                 it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                 it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
         }
-        if (bt != null) return "bluetooth" to "蓝牙音频设备"
-        val wired = outputs.firstOrNull {
+        if (hasBt) return "bluetooth" to "蓝牙音频设备"
+        val hasWired = devices.any {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
         }
-        if (wired != null) return "wired" to "有线耳机"
-        return "speaker" to "本机扬声器"
+        return if (hasWired) "wired" to "有线耳机" else "speaker" to "本机扬声器"
     }
 
     private fun scheduleVolumeRestoreIfNeeded(newRouteKey: String, newRouteLabel: String, isUsb: Boolean) {
         if (!rememberDeviceVolume) return
         pendingRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
-        val runnable = Runnable {
+        val r = Runnable {
             val saved = savedDeviceVolumes[newRouteKey]
             val currentPct = readCurrentSystemVolumePercent()
             if (saved != null) {
+                currentVolumePct = saved
+                exclusiveController.setVolumePercent(saved)
                 applySystemVolumePercent(saved, showUi = false)
                 _snapshot.update { it.copy(currentVolumePercent = saved) }
-                onVolumeRestoredNotice?.invoke("已恢复「$newRouteLabel」记忆音量：$saved%")
+                onVolumeRestoredNotice?.invoke("已恢复「$newRouteLabel」记忆音量：${saved}%")
             } else if (isUsb && currentPct > SAFE_FIRST_USB_VOLUME_PCT) {
-                // First time seeing this USB DAC: protect ears from sudden blast
+                currentVolumePct = SAFE_FIRST_USB_VOLUME_PCT
+                exclusiveController.setVolumePercent(SAFE_FIRST_USB_VOLUME_PCT)
                 applySystemVolumePercent(SAFE_FIRST_USB_VOLUME_PCT, showUi = false)
                 savedDeviceVolumes = savedDeviceVolumes + (newRouteKey to SAFE_FIRST_USB_VOLUME_PCT)
                 onSaveDeviceVolume?.invoke(newRouteKey, SAFE_FIRST_USB_VOLUME_PCT)
                 _snapshot.update { it.copy(currentVolumePercent = SAFE_FIRST_USB_VOLUME_PCT) }
-                onVolumeRestoredNotice?.invoke("首次接入「$newRouteLabel」，已自动保护至安全音量 $SAFE_FIRST_USB_VOLUME_PCT%")
+                onVolumeRestoredNotice?.invoke("首次接入「$newRouteLabel」，已自动保护至安全音量 ${SAFE_FIRST_USB_VOLUME_PCT}%")
             } else if (isUsb) {
+                currentVolumePct = currentPct
+                exclusiveController.setVolumePercent(currentPct)
                 savedDeviceVolumes = savedDeviceVolumes + (newRouteKey to currentPct)
                 onSaveDeviceVolume?.invoke(newRouteKey, currentPct)
             }
         }
-        pendingRestoreRunnable = runnable
-        // Delay 380ms so Android finishes switching USB audio policy stream volume table
-        mainHandler.postDelayed(runnable, 380L)
+        pendingRestoreRunnable = r
+        mainHandler.postDelayed(r, 380L)
     }
 
     fun refreshUsbDeviceAndNegotiate(allowVolumeRestore: Boolean = false) {
+        val exc = exclusiveController.state.value
         val usb = findConnectedUsbDac()
         val prevUsb = activeUsbDevice
         val prevRouteKey = activeRouteKey
         activeUsbDevice = usb
 
-        val (routeKey, routeLabel) = detectActiveRoute(usb)
+        val (routeKey, routeLabel) = detectActiveRoute(usb, exc)
         activeRouteKey = routeKey
+
+        val isUsbConnected = exc.phase != UsbExclusivePhase.NO_DEVICE || usb != null
 
         if (prevUsb != null && (usb == null || usb.id != prevUsb.id)) {
             clearPreferredMixerOn(prevUsb)
         }
-
         if (allowVolumeRestore && routeKey != prevRouteKey) {
-            scheduleVolumeRestoreIfNeeded(routeKey, routeLabel, isUsb = usb != null)
+            scheduleVolumeRestoreIfNeeded(routeKey, routeLabel, isUsbConnected)
         }
 
-        val preferredTarget = if (bypassEnabled) usb else null
+        val preferredTarget = if (bypassEnabled && !exc.isClaimed) usb else null
         runOnMain { onPreferredDeviceChanged?.invoke(preferredTarget) }
-        val curVol = readCurrentSystemVolumePercent()
 
-        if (usb == null) {
+        val curVol = if (exc.isClaimed) currentVolumePct else readCurrentSystemVolumePercent()
+
+        // 1. Exclusive USB DAC claimed & active (Scheme B: C++ USBFS Isochronous + 64-bit DSP)
+        if (bypassEnabled && exc.isClaimed) {
+            val isStreaming = exc.phase == UsbExclusivePhase.STREAMING
+            val negRate = if (exc.activeSampleRateHz > 0) exc.activeSampleRateHz else lastSourceRate
+            val negEnc = if (exc.activeBitDepth > 0 && exc.activeSubslotBytes > 0) {
+                "${exc.activeBitDepth}-bit PCM (${exc.activeSubslotBytes * 8}-bit USB 槽位)"
+            } else {
+                "原生 PCM 直通"
+            }
+            val effectiveMode = if (exc.dspActive) {
+                AudioOutputMode.USB_EXCLUSIVE_DSP
+            } else {
+                AudioOutputMode.USB_EXCLUSIVE_DIRECT
+            }
+            _snapshot.value = AudioPathSnapshot(
+                bypassEnabled = true,
+                fixedDigitalVolume = fixedDigitalVolume,
+                rememberDeviceVolume = rememberDeviceVolume,
+                activeRouteKey = routeKey,
+                activeRouteLabel = routeLabel,
+                currentVolumePercent = curVol,
+                usbConnected = true,
+                usbDeviceName = exc.deviceName,
+                usbSupportedSampleRates = exc.supportedSampleRates,
+                halExposesBitPerfect = true,
+                usbExclusiveReady = true,
+                usbExclusiveStreaming = isStreaming,
+                usbNeedsPermission = false,
+                usbUacVersionLabel = exc.uacVersion?.label.orEmpty(),
+                usbAsyncFeedbackLocked = exc.feedbackLocked,
+                usbAsyncFeedbackHz = exc.feedbackHz,
+                usbVolumeControlLabel = exc.volumeMode.label,
+                dspBitPerfectBypass = exc.dspBitPerfectBypass,
+                dspActive = exc.dspActive,
+                dspPeqActive = exc.dspPeqActive,
+                dspConvolverActive = exc.dspConvolverActive,
+                dspAutoPreampDb = exc.dspAutoPreampDb,
+                dspTotalPreampDb = exc.dspTotalPreampDb,
+                dspActiveIrName = exc.dspActiveIrName,
+                dspIrOriginalRateHz = exc.dspIrOriginalRateHz,
+                dspIrAlignedRateHz = exc.dspIrAlignedRateHz,
+                dspIrChannels = exc.dspIrChannels,
+                sourceCodec = lastSourceCodec,
+                sourceSampleRateHz = lastSourceRate,
+                sourceBitDepth = lastSourceBits,
+                sourceChannelCount = lastSourceChannels,
+                negotiatedSampleRateHz = negRate,
+                negotiatedEncodingLabel = negEnc,
+                outputMode = effectiveMode,
+                diagnosticMessage = exc.statusDetail
+            )
+            return
+        }
+
+        // 2. USB DAC detected, awaiting user USB permission
+        if (bypassEnabled && exc.phase == UsbExclusivePhase.NEEDS_PERMISSION) {
+            val devName = exc.deviceName.ifBlank {
+                usb?.productName?.toString()?.trim().orEmpty().ifBlank { "USB Audio DAC" }
+            }
+            val supportedRates = usb?.sampleRates?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
+            _snapshot.value = AudioPathSnapshot(
+                bypassEnabled = true,
+                fixedDigitalVolume = fixedDigitalVolume,
+                rememberDeviceVolume = rememberDeviceVolume,
+                activeRouteKey = routeKey,
+                activeRouteLabel = routeLabel,
+                currentVolumePercent = curVol,
+                usbConnected = true,
+                usbDeviceName = devName,
+                usbSupportedSampleRates = supportedRates,
+                halExposesBitPerfect = usb != null && checkHalBitPerfectSupport(usb),
+                usbExclusiveReady = false,
+                usbExclusiveStreaming = false,
+                usbNeedsPermission = true,
+                sourceCodec = lastSourceCodec,
+                sourceSampleRateHz = lastSourceRate,
+                sourceBitDepth = lastSourceBits,
+                sourceChannelCount = lastSourceChannels,
+                negotiatedSampleRateHz = lastSourceRate,
+                negotiatedEncodingLabel = "32-bit Float（待授权独占）",
+                outputMode = AudioOutputMode.HIRES_MATCHED_USB,
+                diagnosticMessage = "已发现 $devName！点下方「申请 USB 独占权限」即可绕过 HyperOS SRC 直通双 CS43131"
+            )
+            return
+        }
+
+        // 3. No USB DAC connected
+        if (usb == null && exc.phase == UsbExclusivePhase.NO_DEVICE) {
             _snapshot.value = AudioPathSnapshot(
                 bypassEnabled = bypassEnabled,
                 fixedDigitalVolume = fixedDigitalVolume,
@@ -378,19 +504,21 @@ class UsbHiResAudioManager(private val context: Context) {
                 negotiatedEncodingLabel = "32-bit Float",
                 outputMode = if (bypassEnabled) AudioOutputMode.HIRES_FLOAT_PIPELINE else AudioOutputMode.SYSTEM_MIXER,
                 diagnosticMessage = if (bypassEnabled) {
-                    "已开启 USB 直通，插入艾巴索马卡龙等 USB 小尾巴后自动激活"
+                    "已开启 USB 独占直通，插入艾巴索马卡龙等 USB 小尾巴后授权即可 100% 绕过 SRC"
                 } else {
-                    "USB 直通已关闭，当前使用系统标准音频通路"
+                    "USB 独占直通已关闭，当前使用 Android 系统标准音频通路"
                 }
             )
             return
         }
 
-        val devName = usb.productName?.toString()?.trim().orEmpty().ifBlank { "USB Audio DAC" }
-        val supportedRates = usb.sampleRates.filter { it > 0 }.distinct().sorted()
+        val devName = usb?.productName?.toString()?.trim().orEmpty()
+            .ifBlank { exc.deviceName.ifBlank { "USB Audio DAC" } }
+        val supportedRates = usb?.sampleRates?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
 
+        // 4. Bypass disabled -> system mixer
         if (!bypassEnabled) {
-            clearPreferredMixerOn(usb)
+            usb?.let { clearPreferredMixerOn(it) }
             _snapshot.value = AudioPathSnapshot(
                 bypassEnabled = false,
                 fixedDigitalVolume = fixedDigitalVolume,
@@ -401,105 +529,23 @@ class UsbHiResAudioManager(private val context: Context) {
                 usbConnected = true,
                 usbDeviceName = devName,
                 usbSupportedSampleRates = supportedRates,
-                halExposesBitPerfect = checkHalBitPerfectSupport(usb),
+                halExposesBitPerfect = usb != null && checkHalBitPerfectSupport(usb),
                 sourceCodec = lastSourceCodec,
                 sourceSampleRateHz = lastSourceRate,
                 sourceBitDepth = lastSourceBits,
                 sourceChannelCount = lastSourceChannels,
-                negotiatedSampleRateHz = 48_000,
+                negotiatedSampleRateHz = 48000,
                 negotiatedEncodingLabel = "系统默认混音",
                 outputMode = AudioOutputMode.SYSTEM_MIXER,
-                diagnosticMessage = "已连接 $devName，开启「绕过原生 SRC」可尝试原生采样率直通"
+                diagnosticMessage = "已连接 $devName（当前走 Android 系统混音，开启「USB 独占直通」即可对比绕过 SRC 听感）"
             )
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            negotiateApi34(usb, devName, supportedRates, routeKey, routeLabel, curVol)
-        } else {
-            _snapshot.value = AudioPathSnapshot(
-                bypassEnabled = true,
-                fixedDigitalVolume = fixedDigitalVolume,
-                rememberDeviceVolume = rememberDeviceVolume,
-                activeRouteKey = routeKey,
-                activeRouteLabel = routeLabel,
-                currentVolumePercent = curVol,
-                usbConnected = true,
-                usbDeviceName = devName,
-                usbSupportedSampleRates = supportedRates,
-                halExposesBitPerfect = false,
-                sourceCodec = lastSourceCodec,
-                sourceSampleRateHz = lastSourceRate,
-                sourceBitDepth = lastSourceBits,
-                sourceChannelCount = lastSourceChannels,
-                negotiatedSampleRateHz = lastSourceRate,
-                negotiatedEncodingLabel = "32-bit Float",
-                outputMode = AudioOutputMode.HIRES_FLOAT_PIPELINE,
-                diagnosticMessage = "当前系统低于 Android 14，已启用零重采样 32-bit 浮点直出到 $devName"
-            )
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private fun negotiateApi34(
-        usb: AudioDeviceInfo,
-        devName: String,
-        supportedRates: List<Int>,
-        routeKey: String,
-        routeLabel: String,
-        curVol: Int
-    ) {
-        val attrs: List<AudioMixerAttributes> = runCatching {
-            audioManager.getSupportedMixerAttributes(usb)
-        }.getOrDefault(emptyList())
-
-        val halHasBitPerfect = attrs.any {
-            it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
-        }
-
-        val candidates = attrs.mapIndexed { idx, attr ->
-            MixerCandidate(
-                index = idx,
-                sampleRateHz = attr.format.sampleRate,
-                bitDepth = encodingToBitDepth(attr.format.encoding),
-                isBitPerfect = attr.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
-            )
-        }
-
-        val chosen = BitPerfectMatcher.selectBest(
-            candidates = candidates,
-            sourceSampleRateHz = lastSourceRate,
-            sourceBitDepth = lastSourceBits
-        )
-
-        val chosenAttr = chosen?.let { attrs.getOrNull(it.index) }
-        var applied = false
-        if (chosenAttr != null) {
-            applied = runCatching {
-                audioManager.setPreferredMixerAttributes(mediaAudioAttributes, usb, chosenAttr)
-            }.getOrDefault(false)
-        }
-
-        val isBitPerfectActive = applied && chosen?.isBitPerfect == true
-        val negRate = chosenAttr?.format?.sampleRate ?: lastSourceRate
-        val negEnc = chosenAttr?.format?.encoding?.let(::encodingLabel) ?: "32-bit Float"
-
-        val mode = when {
-            isBitPerfectActive -> AudioOutputMode.BIT_PERFECT_USB
-            applied && chosenAttr != null -> AudioOutputMode.HIRES_MATCHED_USB
-            else -> AudioOutputMode.HIRES_FLOAT_PIPELINE
-        }
-
-        val diag = when {
-            isBitPerfectActive -> {
-                "已锁定 Android 14+ Bit-Perfect 混音器，绕过原生 SRC 直出 ${AudioPathSnapshot.formatKhz(negRate)} / $negEnc 至 $devName"
-            }
-            !halHasBitPerfect -> {
-                "已识别 $devName（零重采样 32-bit 直出）；当前 ROM 音频 HAL 未暴露官方 BIT_PERFECT 接口，系统混音器可能仍限制采样率"
-            }
-            else -> {
-                "已协商 $devName 高精混音器（${AudioPathSnapshot.formatKhz(negRate)} / $negEnc），但系统拒绝了独占位精确请求"
-            }
+        // 5. Fallback: Android 14+ preferred mixer negotiation if USB exclusive isn't claimed
+        if (usb != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            negotiateApi34(usb, devName, supportedRates, routeKey, routeLabel, curVol, exc)
+            return
         }
 
         _snapshot.value = AudioPathSnapshot(
@@ -511,8 +557,82 @@ class UsbHiResAudioManager(private val context: Context) {
             currentVolumePercent = curVol,
             usbConnected = true,
             usbDeviceName = devName,
-            usbSupportedSampleRates = (supportedRates + attrs.map { it.format.sampleRate }.filter { it > 0 }).distinct().sorted(),
+            usbSupportedSampleRates = supportedRates,
+            halExposesBitPerfect = false,
+            usbNeedsPermission = !exc.hasPermission,
+            sourceCodec = lastSourceCodec,
+            sourceSampleRateHz = lastSourceRate,
+            sourceBitDepth = lastSourceBits,
+            sourceChannelCount = lastSourceChannels,
+            negotiatedSampleRateHz = lastSourceRate,
+            negotiatedEncodingLabel = "32-bit Float",
+            outputMode = AudioOutputMode.HIRES_FLOAT_PIPELINE,
+            diagnosticMessage = if (exc.phase == UsbExclusivePhase.ERROR) {
+                exc.statusDetail
+            } else {
+                "当前处于高精浮点回退模式；点击「申请 USB 独占权限」可直接使用自研 UAC 2.0 独占驱动"
+            }
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun negotiateApi34(
+        usb: AudioDeviceInfo,
+        devName: String,
+        supportedRates: List<Int>,
+        routeKey: String,
+        routeLabel: String,
+        curVol: Int,
+        exc: UsbExclusiveState
+    ) {
+        val attrs = runCatching { audioManager.getSupportedMixerAttributes(usb) }.getOrDefault(emptyList())
+        val halHasBitPerfect = attrs.any { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+        val candidates = attrs.mapIndexed { idx, attr ->
+            MixerCandidate(
+                index = idx,
+                sampleRate = attr.format.sampleRate,
+                bitDepth = encodingToBitDepth(attr.format.encoding),
+                isBitPerfect = attr.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+            )
+        }
+        val chosen = BitPerfectMatcher.selectBest(candidates, lastSourceRate, lastSourceBits)
+        val chosenAttr = chosen?.let { attrs.getOrNull(it.index) }
+
+        val applied = if (chosenAttr != null) {
+            runCatching {
+                audioManager.setPreferredMixerAttributes(mediaAudioAttributes, usb, chosenAttr)
+            }.getOrDefault(false)
+        } else false
+
+        val isBitPerfectActive = applied && chosen?.isBitPerfect == true
+        val negRate = chosenAttr?.format?.sampleRate ?: lastSourceRate
+        val negEnc = chosenAttr?.format?.encoding?.let { encodingLabel(it) } ?: "32-bit Float"
+        val mode = when {
+            isBitPerfectActive -> AudioOutputMode.BIT_PERFECT_USB
+            applied && chosenAttr != null -> AudioOutputMode.HIRES_MATCHED_USB
+            else -> AudioOutputMode.HIRES_FLOAT_PIPELINE
+        }
+        val diag = when {
+            exc.phase == UsbExclusivePhase.ERROR -> exc.statusDetail
+            isBitPerfectActive -> "已锁定系统 Bit-Perfect 混音器：${AudioPathSnapshot.formatKhz(negRate)} / $negEnc"
+            else -> "当前处于回退模式；点击「申请 USB 独占权限」可直接使用自研 UAC 2.0 独占驱动绕过 HyperOS SRC"
+        }
+
+        val mergedRates = (supportedRates + attrs.map { it.format.sampleRate }.filter { it > 0 }).distinct().sorted()
+        _snapshot.value = AudioPathSnapshot(
+            bypassEnabled = true,
+            fixedDigitalVolume = fixedDigitalVolume,
+            rememberDeviceVolume = rememberDeviceVolume,
+            activeRouteKey = routeKey,
+            activeRouteLabel = routeLabel,
+            currentVolumePercent = curVol,
+            usbConnected = true,
+            usbDeviceName = devName,
+            usbSupportedSampleRates = mergedRates,
             halExposesBitPerfect = halHasBitPerfect,
+            usbExclusiveReady = false,
+            usbExclusiveStreaming = false,
+            usbNeedsPermission = !exc.hasPermission,
             sourceCodec = lastSourceCodec,
             sourceSampleRateHz = lastSourceRate,
             sourceBitDepth = lastSourceBits,
@@ -527,9 +647,8 @@ class UsbHiResAudioManager(private val context: Context) {
     private fun checkHalBitPerfectSupport(usb: AudioDeviceInfo): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         return runCatching {
-            audioManager.getSupportedMixerAttributes(usb).any {
-                it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
-            }
+            audioManager.getSupportedMixerAttributes(usb)
+                .any { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
         }.getOrDefault(false)
     }
 
@@ -553,6 +672,8 @@ class UsbHiResAudioManager(private val context: Context) {
 
     fun release() {
         pendingRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        scope.cancel()
+        exclusiveController.release()
         clearBitPerfectOnCurrentDevice()
         runCatching { context.unregisterReceiver(volumeReceiver) }
         audioManager.unregisterAudioDeviceCallback(deviceCallback)
@@ -567,8 +688,7 @@ class UsbHiResAudioManager(private val context: Context) {
             AudioFormat.ENCODING_PCM_8BIT -> 8
             AudioFormat.ENCODING_PCM_16BIT -> 16
             AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
-            AudioFormat.ENCODING_PCM_32BIT -> 32
-            AudioFormat.ENCODING_PCM_FLOAT -> 32
+            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
             else -> 16
         }
 

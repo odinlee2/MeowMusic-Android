@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -21,16 +22,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * Android Media3 MediaSessionService with Hi-Res zero-resampling audio pipeline:
- * - DefaultAudioSink configured with 32-bit float output & empty AudioProcessor chain (no software resampling/DSP)
- * - Dynamic Android 14+ Bit-Perfect USB Audio negotiation on every track format change
- * - Optional fixed 100% digital volume for hardware-volume USB DACs (e.g. iBasso Jr. Macaron)
- * - Native AudioFocus + pause on headphone/DAC unplug
+ * Android Media3 MediaSessionService with HiBy-style Scheme B USB Exclusive DAC + 64-bit DSP pipeline:
+ * - HybridUsbAudioSink routes raw decoded PCM directly into libmeow_usb_audio.so (UAC 2.0/1.0 USBFS Isochronous)
+ *   bypassing Android AudioFlinger / HyperOS SRC completely, with zero-pop buffer tuning (DefaultLoadControl)
+ * - Automatic fallback to 32-bit Float zero-resampling DefaultAudioSink when USB DAC isn't claimed
+ * - Automatic seamless rebind when USB DAC exclusive permission is granted or unplugged
  */
 class LenoPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
@@ -42,44 +44,93 @@ class LenoPlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as LenoMusicApp
         val usbAudioManager = app.usbHiResAudioManager
+        val exclusiveController = usbAudioManager.exclusiveController
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // High-precision zero-resampling RenderersFactory
+        // Scheme B Hybrid AudioSink: direct C++ USBFS UAC 2.0/1.0 exclusive DAC + 64-bit DSP,
+        // with zero-resampling 32-bit Float DefaultAudioSink fallback.
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
-                return DefaultAudioSink.Builder(context)
+                val fallback = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(true)
                     .setEnableAudioTrackPlaybackParams(false)
                     .setAudioProcessors(emptyArray())
                     .build()
+                return HybridUsbAudioSink(
+                    fallbackSink = fallback,
+                    usbController = exclusiveController
+                )
             }
         }
 
+        // Anti-underrun / anti-pop pre-buffering for Hi-Res FLAC & USB exclusive streaming
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_200,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
+            .build()
+
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
         exoPlayer = player
 
-        // Bind preferred USB DAC route whenever connected & bypass enabled (always on ExoPlayer main thread)
+        // Seamlessly rebind AudioSink when USB exclusive mode becomes ready, released, or unplugged
+        exclusiveController.onExclusiveAvailabilityChanged = { ready ->
+            serviceScope.launch {
+                val p = exoPlayer ?: return@launch
+                if (p.mediaItemCount <= 0) return@launch
+                val idx = p.currentMediaItemIndex
+                val pos = p.currentPosition.coerceAtLeast(0L)
+                val wasPlaying = p.playWhenReady
+                val isUnplugged = !ready &&
+                    usbAudioManager.exclusiveController.state.value.phase == UsbExclusivePhase.NO_DEVICE
+                if (isUnplugged) {
+                    // Pause cleanly on physical DAC unplug so speaker doesn't blast unexpectedly
+                    p.playWhenReady = false
+                    p.stop()
+                    p.seekTo(idx, pos)
+                    p.prepare()
+                    return@launch
+                }
+                p.stop()
+                if (!ready) {
+                    // Wait briefly for kernel snd-usb-audio driver re-attachment before reopening AudioTrack
+                    delay(220L)
+                }
+                p.seekTo(idx, pos)
+                p.prepare()
+                p.playWhenReady = wasPlaying
+            }
+        }
+
+        // Bind preferred USB DAC route for fallback AudioTrack mode (only when exclusive isn't claimed)
         usbAudioManager.onPreferredDeviceChanged = { usbDevice ->
             serviceScope.launch {
                 exoPlayer?.setPreferredAudioDevice(usbDevice)
             }
         }
+        val initialSnap = usbAudioManager.snapshot.value
         player.setPreferredAudioDevice(
-            if (usbAudioManager.snapshot.value.bypassEnabled) usbAudioManager.currentUsbDevice() else null
+            if (initialSnap.bypassEnabled && !initialSnap.usbExclusiveReady) {
+                usbAudioManager.currentUsbDevice()
+            } else null
         )
 
-        // Observe real decoded track audio format (sample rate / bit depth / codec) for dynamic Bit-Perfect negotiation
+        // Observe real decoded track audio format (sample rate / bit depth / codec)
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 val audioFormat = tracks.groups
@@ -103,7 +154,7 @@ class LenoPlaybackService : MediaSessionService() {
             }
         })
 
-        // Observe USB audio routing settings in real time (only when bypass/fixed-volume changes)
+        // Observe USB audio routing settings in real time
         serviceScope.launch {
             app.settingsRepository.settingsFlow
                 .map { it.usbDirectBypass to it.fixedDigitalVolume }
@@ -111,7 +162,9 @@ class LenoPlaybackService : MediaSessionService() {
                 .collect { (bypass, _) ->
                     player.volume = 1.0f
                     player.setPreferredAudioDevice(
-                        if (bypass) usbAudioManager.currentUsbDevice() else null
+                        if (bypass && !usbAudioManager.snapshot.value.usbExclusiveReady) {
+                            usbAudioManager.currentUsbDevice()
+                        } else null
                     )
                 }
         }
@@ -135,6 +188,7 @@ class LenoPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         val app = application as? LenoMusicApp
         app?.usbHiResAudioManager?.onPreferredDeviceChanged = null
+        app?.usbHiResAudioManager?.exclusiveController?.onExclusiveAvailabilityChanged = null
         serviceScope.cancel()
         mediaSession?.run {
             player.release()

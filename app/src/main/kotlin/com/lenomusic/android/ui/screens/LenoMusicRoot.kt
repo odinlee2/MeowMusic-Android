@@ -95,6 +95,7 @@ fun LenoMusicRoot(
     val downloadsCategory by viewModel.downloadsCategory.collectAsStateWithLifecycle()
     val searchViewMode by viewModel.searchViewMode.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val dspStore by viewModel.dspStore.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val audioPath by viewModel.audioPath.collectAsStateWithLifecycle()
     val storageStatus by viewModel.storageStatus.collectAsStateWithLifecycle()
@@ -109,6 +110,7 @@ fun LenoMusicRoot(
     val playStats by viewModel.playStats.collectAsStateWithLifecycle()
     val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+    val showDspStudio by viewModel.showDspStudio.collectAsStateWithLifecycle()
     val showPlaylistImport by viewModel.showPlaylistImport.collectAsStateWithLifecycle()
     val playlistImportState by viewModel.playlistImportState.collectAsStateWithLifecycle()
     val showLibraryTools by viewModel.showLibraryTools.collectAsStateWithLifecycle()
@@ -137,11 +139,12 @@ fun LenoMusicRoot(
 
     // Predictive Back handling for overlays and nested Library/Discover pages
     BackHandler(
-        enabled = showNowPlaying || showSettings || showPlaylistImport || showLibraryTools ||
+        enabled = showDspStudio || showNowPlaying || showSettings || showPlaylistImport || showLibraryTools ||
             (activeTab == RootTab.LIBRARY && libraryBackStack.size > 1) ||
             (activeTab == RootTab.DISCOVER && discoverState.openedPlaylist != null)
     ) {
         when {
+            showDspStudio -> viewModel.closeDspStudio()
             showNowPlaying -> viewModel.closeNowPlaying()
             showPlaylistImport -> viewModel.closePlaylistImport()
             showLibraryTools -> viewModel.closeLibraryTools()
@@ -238,6 +241,9 @@ fun LenoMusicRoot(
                                 onDownloadCurrent = { viewModel.downloadTrack(it) },
                                 onInspectTrack = viewModel::openTrackDetails,
                                 onToggleUsbBypass = viewModel::setUsbDirectBypass,
+                                onRequestUsbPermission = viewModel::requestUsbExclusivePermission,
+                                onToggleDspBypass = viewModel::setDspBitPerfectBypass,
+                                onOpenDspStudio = viewModel::openDspStudio,
                                 onSetCurrentVolume = viewModel::setCurrentDeviceVolume,
                                 onSelectQueueIndex = { idx -> viewModel.playFromList(playback.queue, idx) }
                             )
@@ -351,6 +357,9 @@ fun LenoMusicRoot(
                 onDownloadCurrent = { viewModel.downloadTrack(it) },
                 onInspectTrack = viewModel::openTrackDetails,
                 onToggleUsbBypass = viewModel::setUsbDirectBypass,
+                onRequestUsbPermission = viewModel::requestUsbExclusivePermission,
+                onToggleDspBypass = viewModel::setDspBitPerfectBypass,
+                onOpenDspStudio = viewModel::openDspStudio,
                 onSetCurrentVolume = viewModel::setCurrentDeviceVolume,
                 onSelectQueueIndex = { idx -> viewModel.playFromList(playback.queue, idx) }
             )
@@ -383,6 +392,8 @@ fun LenoMusicRoot(
                 onSetDedupeBeforeDownload = viewModel::setDedupeBeforeDownload,
                 onSetKeepStreamCache = viewModel::setKeepStreamCache,
                 onSetUsbDirectBypass = viewModel::setUsbDirectBypass,
+                onRequestUsbPermission = viewModel::requestUsbExclusivePermission,
+                onOpenDspStudio = viewModel::openDspStudio,
                 onSetFixedDigitalVolume = viewModel::setFixedDigitalVolume,
                 onSetRememberDeviceVolume = viewModel::setRememberDeviceVolume,
                 onSetCurrentDeviceVolume = viewModel::setCurrentDeviceVolume,
@@ -426,6 +437,38 @@ fun LenoMusicRoot(
                 onRecyclePaths = viewModel::recycleDuplicatePaths,
                 onCheckUpgrade = viewModel::checkQualityUpgradeFor,
                 onExecuteUpgrade = viewModel::executeQualityUpgrade
+            )
+        }
+
+        // 64-bit DSP Studio Overlay (PEQ + Partitioned FFT Convolver + Bit-Perfect Bypass)
+        AnimatedVisibility(
+            visible = showDspStudio,
+            enter = slideInVertically(initialOffsetY = { it / 3 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut()
+        ) {
+            DspStudioScreen(
+                dspStore = dspStore,
+                audioPath = audioPath,
+                onBack = viewModel::closeDspStudio,
+                onSetBitPerfectBypass = viewModel::setDspBitPerfectBypass,
+                onSetPeqEnabled = viewModel::setPeqEnabled,
+                onSetAutoPreamp = viewModel::setPeqAutoPreamp,
+                onSetManualPreampDb = viewModel::setPeqManualPreampDb,
+                onSetTpdfDither = viewModel::setTpdfDitherEnabled,
+                onUpdatePeqBand = viewModel::updatePeqBand,
+                onAddPeqBand = viewModel::addPeqBand,
+                onResetPeqFlat = viewModel::resetPeqFlat,
+                onApplyPeqPreset = viewModel::applyPeqPreset,
+                onTogglePeqFavorite = viewModel::togglePeqPresetFavorite,
+                onDeletePeqPreset = viewModel::deletePeqPreset,
+                onImportAutoEqTxt = viewModel::importAutoEqTxt,
+                onExportAutoEqTxt = viewModel::exportAutoEqTxt,
+                onSetConvolverEnabled = viewModel::setConvolverEnabled,
+                onSetConvolverWetMix = viewModel::setConvolverWetMix,
+                onSelectImpulse = viewModel::selectImpulse,
+                onToggleImpulseFavorite = viewModel::toggleImpulseFavorite,
+                onDeleteImpulse = viewModel::deleteImpulse,
+                onImportImpulseFile = viewModel::importImpulseFile
             )
         }
     }

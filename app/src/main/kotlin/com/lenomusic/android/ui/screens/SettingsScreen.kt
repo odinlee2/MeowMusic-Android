@@ -19,8 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +81,8 @@ fun SettingsScreen(
     onSetDedupeBeforeDownload: (Boolean) -> Unit,
     onSetKeepStreamCache: (Boolean) -> Unit,
     onSetUsbDirectBypass: (Boolean) -> Unit,
+    onRequestUsbPermission: () -> Unit,
+    onOpenDspStudio: () -> Unit,
     onSetFixedDigitalVolume: (Boolean) -> Unit,
     onSetRememberDeviceVolume: (Boolean) -> Unit,
     onSetCurrentDeviceVolume: (Int) -> Unit,
@@ -117,15 +122,17 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Section 0: Hi-Res USB DAC & SRC Bypass (tailored for iBasso Jr. Macaron & UAC 2.0 dongles)
+            // Section 0: Hi-Res USB Exclusive DAC & 64-bit DSP (Scheme B)
             item {
-                SettingsGroup(title = "USB 小尾巴与高解析直通（Hi-Res）") {
+                SettingsGroup(title = "USB 独占直通与 64-bit DSP（Hi-Res）") {
+                    val isExclusive = audioPath.usbExclusiveReady
+                    val isHighPurity = isExclusive || audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (audioPath.usbConnected) {
-                            colors.signalSuccess.copy(alpha = 0.12f)
-                        } else {
-                            colors.chipContainer
+                        color = when {
+                            isExclusive -> colors.signalSuccess.copy(alpha = 0.14f)
+                            audioPath.usbConnected -> colors.accentFill.copy(alpha = 0.12f)
+                            else -> colors.chipContainer
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -137,14 +144,15 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Usb,
                                     contentDescription = null,
-                                    tint = if (audioPath.usbConnected) colors.signalSuccess else colors.textSecondary,
+                                    tint = if (isHighPurity) colors.signalSuccess else colors.textSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.size(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (audioPath.usbConnected) {
-                                            "已连接：${audioPath.usbDeviceName}"
+                                            "已连接：${audioPath.usbDeviceName}" +
+                                                if (audioPath.usbUacVersionLabel.isNotBlank()) " · ${audioPath.usbUacVersionLabel}" else ""
                                         } else {
                                             "未检测到 USB 小尾巴"
                                         },
@@ -154,11 +162,7 @@ fun SettingsScreen(
                                     Text(
                                         text = audioPath.outputMode.label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB) {
-                                            colors.signalSuccess
-                                        } else {
-                                            colors.accentText
-                                        }
+                                        color = if (isHighPurity) colors.signalSuccess else colors.accentText
                                     )
                                 }
                                 IconButton(onClick = onRefreshUsbStatus, modifier = Modifier.size(40.dp)) {
@@ -175,25 +179,70 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary
                             )
+                            if (audioPath.usbAsyncFeedbackLocked && audioPath.usbAsyncFeedbackHz > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "异步晶振反馈锁定：${audioPath.usbAsyncFeedbackHz} Hz",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.signalSuccess
+                                )
+                            }
+                            if (audioPath.usbVolumeControlLabel.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "音量控制方式：${audioPath.usbVolumeControlLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
                             if (audioPath.usbSupportedSampleRates.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 val ratesText = audioPath.usbSupportedSampleRates.joinToString(" / ") {
                                     AudioPathSnapshot.formatKhz(it)
                                 }
                                 Text(
-                                    text = "硬件上报采样率：$ratesText",
+                                    text = "硬件支持采样率：$ratesText",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary
                                 )
                             }
+                            if (audioPath.usbNeedsPermission) {
+                                Spacer(Modifier.height(10.dp))
+                                Button(
+                                    onClick = onRequestUsbPermission,
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("申请 USB 独占权限（绕过系统 SRC）")
+                                }
+                            }
                         }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onOpenDspStudio,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            text = if (audioPath.dspActive) {
+                                "进入 64-bit DSP 调音台（PEQ / 卷积生效中）"
+                            } else {
+                                "进入 64-bit DSP 调音台（PEQ / 脉冲卷积 / 硬旁路）"
+                            }
+                        )
                     }
 
                     Spacer(Modifier.height(8.dp))
 
                     SwitchRow(
-                        title = "绕过 Android 原生 SRC（USB 直通）",
-                        subtitle = "Android 14+ 自动协商 Bit-Perfect 原生采样率混音器 + ExoPlayer 32-bit 零重采样直出至小尾巴",
+                        title = "USB 独占直通（自研 UAC 2.0 驱动绕过 SRC）",
+                        subtitle = "直接接管 USB 等时端点，完全绕过 Android AudioFlinger / HyperOS SRC，支持 384kHz/32-bit 原码直出与 64-bit DSP",
                         checked = settings.usbDirectBypass,
                         onCheckedChange = onSetUsbDirectBypass
                     )

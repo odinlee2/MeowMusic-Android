@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -117,6 +120,9 @@ fun NowPlayingView(
     onDownloadCurrent: (SongTrack) -> Unit,
     onInspectTrack: (SongTrack) -> Unit,
     onToggleUsbBypass: (Boolean) -> Unit,
+    onRequestUsbPermission: () -> Unit,
+    onToggleDspBypass: (Boolean) -> Unit,
+    onOpenDspStudio: () -> Unit,
     onSetCurrentVolume: (Int) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -329,7 +335,9 @@ fun NowPlayingView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val isBitPerfect = audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB
+                    val isExclusiveDirect = audioPath.outputMode == AudioOutputMode.USB_EXCLUSIVE_DIRECT
+                    val isExclusiveDsp = audioPath.outputMode == AudioOutputMode.USB_EXCLUSIVE_DSP
+                    val isBitPerfect = isExclusiveDirect || isExclusiveDsp || audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB
                     val qualityLabel = buildString {
                         if (audioPath.sourceSampleRateHz > 0) {
                             append(audioPath.sourceSpecLabel)
@@ -339,7 +347,14 @@ fun NowPlayingView(
                         }
                         if (audioPath.usbConnected) {
                             append(" · ")
-                            append(if (isBitPerfect) "USB 直通" else "USB DAC")
+                            append(
+                                when {
+                                    isExclusiveDsp -> "USB 独占·DSP"
+                                    isExclusiveDirect -> "USB 独占直出"
+                                    isBitPerfect -> "USB 直通"
+                                    else -> "USB DAC"
+                                }
+                            )
                         }
                     }
                     Surface(
@@ -575,10 +590,13 @@ fun NowPlayingView(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Spacer(Modifier.height(4.dp))
+                val isPureOrExclusive = audioPath.outputMode == AudioOutputMode.USB_EXCLUSIVE_DIRECT ||
+                    audioPath.outputMode == AudioOutputMode.USB_EXCLUSIVE_DSP ||
+                    audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB
                 Text(
                     text = audioPath.outputMode.label,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB) {
+                    color = if (isPureOrExclusive) {
                         Color(0xFF30D158)
                     } else {
                         MaterialTheme.colorScheme.secondary
@@ -594,18 +612,43 @@ fun NowPlayingView(
                         append("  ·  ${audioPath.sourceChannelCount}ch")
                     }
                 )
-                SignalNodeRow(
-                    step = "2. MeowMusic 解码管线",
-                    detail = if (audioPath.bypassEnabled) {
-                        "ExoPlayer 零重采样 · 空 DSP 处理器链 · 32-bit Float 无损输出"
-                    } else {
-                        "标准音频输出管线"
+                val engineDetail = when {
+                    audioPath.usbExclusiveReady && !audioPath.dspActive -> buildString {
+                        append("C++ USBFS UAC 2.0 独占直出（Bit-Perfect 物理硬旁路 · 4 MiB 环形缓冲 · 零浮点处理）")
+                        if (audioPath.usbAsyncFeedbackLocked && audioPath.usbAsyncFeedbackHz > 0) {
+                            append("\n异步晶振时钟锁定：${audioPath.usbAsyncFeedbackHz} Hz")
+                        }
                     }
+                    audioPath.usbExclusiveReady && audioPath.dspActive -> buildString {
+                        append("64-bit 双精度 DSP 管线（解码线程上游处理 → 4 MiB 缓冲 → C++ UAC 2.0 原生采样率直出）")
+                        if (audioPath.dspPeqActive) {
+                            val autoStr = String.format(java.util.Locale.US, "%.1f", audioPath.dspAutoPreampDb)
+                            val totalStr = String.format(java.util.Locale.US, "%.1f", audioPath.dspTotalPreampDb)
+                            append("\n• 64-bit TDF-II PEQ · 自动 Preamp $autoStr dB（总 $totalStr dB）")
+                        }
+                        if (audioPath.dspConvolverActive && audioPath.dspActiveIrName.isNotBlank()) {
+                            append(
+                                "\n• 脉冲卷积：${audioPath.dspActiveIrName}（" +
+                                    "${AudioPathSnapshot.formatKhz(audioPath.dspIrOriginalRateHz)} → " +
+                                    "${AudioPathSnapshot.formatKhz(audioPath.dspIrAlignedRateHz)} · ${audioPath.dspIrChannels}ch）"
+                            )
+                        }
+                        if (audioPath.usbAsyncFeedbackLocked && audioPath.usbAsyncFeedbackHz > 0) {
+                            append(" · 晶振锁定 ${audioPath.usbAsyncFeedbackHz} Hz")
+                        }
+                    }
+                    audioPath.bypassEnabled -> "ExoPlayer 零重采样 · 空 DSP 处理器链 · 32-bit Float 输出"
+                    else -> "Android 系统标准音频通路（AudioFlinger 混音）"
+                }
+                SignalNodeRow(
+                    step = "2. MeowMusic 音频引擎 & DSP",
+                    detail = engineDetail
                 )
                 SignalNodeRow(
                     step = "3. 硬件输出路由",
                     detail = if (audioPath.usbConnected) {
-                        "${audioPath.usbDeviceName}（协商：${AudioPathSnapshot.formatKhz(audioPath.negotiatedSampleRateHz)} / ${audioPath.negotiatedEncodingLabel}）"
+                        val uacTag = if (audioPath.usbUacVersionLabel.isNotBlank()) " · ${audioPath.usbUacVersionLabel}" else ""
+                        "${audioPath.usbDeviceName}$uacTag（${AudioPathSnapshot.formatKhz(audioPath.negotiatedSampleRateHz)} / ${audioPath.negotiatedEncodingLabel}）"
                     } else {
                         "本机扬声器 / 蓝牙耳机（未检测到 USB 小尾巴）"
                     }
@@ -618,6 +661,18 @@ fun NowPlayingView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                if (audioPath.usbNeedsPermission) {
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onRequestUsbPermission,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("申请 USB 独占权限（绕过系统 SRC）")
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider()
                 Row(
@@ -629,9 +684,9 @@ fun NowPlayingView(
                     Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("绕过 Android 原生 SRC（USB 直通）", style = MaterialTheme.typography.bodyLarge)
+                        Text("USB 独占直通（绕过原生 SRC）", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            text = "切歌时自动匹配小尾巴原生采样率",
+                            text = "切歌时自动锁定小尾巴原生采样率，关闭即时切回系统音频",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -643,6 +698,43 @@ fun NowPlayingView(
                     )
                 }
 
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("纯源码直通（Bit-Perfect 硬旁路）", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = "一键 A/B 切换：开=纯原码零浮点处理，关=启用 PEQ/卷积",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = audioPath.dspBitPerfectBypass,
+                        onCheckedChange = onToggleDspBypass,
+                        colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF30D158))
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        showSignalPathSheet = false
+                        onOpenDspStudio()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("打开 64-bit DSP 调音台（PEQ / 脉冲卷积）")
+                }
+
+                Spacer(Modifier.height(10.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(10.dp))
                 Row(

@@ -1,6 +1,7 @@
 package com.lenomusic.android.ui.state
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lenomusic.android.LenoMusicApp
@@ -9,6 +10,12 @@ import com.lenomusic.android.data.DownloadHistoryEntry
 import com.lenomusic.android.data.LibraryScanReport
 import com.lenomusic.android.data.PlayStatEntry
 import com.lenomusic.android.data.StorageStatus
+import com.lenomusic.android.dsp.DspSettings
+import com.lenomusic.android.dsp.DspStoreSnapshot
+import com.lenomusic.android.dsp.PeqBand
+import com.lenomusic.android.dsp.PeqFilterType
+import com.lenomusic.android.dsp.SavedImpulseItem
+import com.lenomusic.android.dsp.SavedPeqPreset
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.PlaybackUiState
 import com.lenomusic.engine.discovery.DiscoverPlaylistCard
@@ -152,10 +159,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val playback = app.playbackController
     private val settingsRepo = app.settingsRepository
+    private val dspRepo = app.dspRepository
     private val database = app.database
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val dspStore: StateFlow<DspStoreSnapshot> = dspRepo.storeFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, DspStoreSnapshot())
 
     val playbackState: StateFlow<PlaybackUiState> = playback.state
     val audioPath: StateFlow<AudioPathSnapshot> = app.usbHiResAudioManager.snapshot
@@ -194,6 +205,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _showSettings = MutableStateFlow(false)
     val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
+
+    private val _showDspStudio = MutableStateFlow(false)
+    val showDspStudio: StateFlow<Boolean> = _showDspStudio.asStateFlow()
 
     private val _showPlaylistImport = MutableStateFlow(false)
     val showPlaylistImport: StateFlow<Boolean> = _showPlaylistImport.asStateFlow()
@@ -1234,15 +1248,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setUsbDirectBypass(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.updateUsbDirectBypass(enabled) }
+        if (enabled && app.usbHiResAudioManager.snapshot.value.usbNeedsPermission) {
+            app.usbHiResAudioManager.requestUsbExclusivePermission()
+        }
         _snackbarMessages.tryEmit(
-            if (enabled) "已开启 USB 音频直通（绕过原生 SRC）" else "已关闭 USB 音频直通"
+            if (enabled) "已开启 USB 独占直通（绕过原生 SRC）" else "已切回 Android 系统音频通路"
         )
+    }
+
+    fun requestUsbExclusivePermission() {
+        val found = app.usbHiResAudioManager.requestUsbExclusivePermission()
+        if (!found) {
+            _snackbarMessages.tryEmit("未检测到 USB 小尾巴，请先插入艾巴索马卡龙后再授权")
+        }
+    }
+
+    fun openDspStudio() {
+        _showDspStudio.value = true
+    }
+
+    fun closeDspStudio() {
+        _showDspStudio.value = false
     }
 
     fun setFixedDigitalVolume(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.updateFixedDigitalVolume(enabled) }
         _snackbarMessages.tryEmit(
-            if (enabled) "已开启满幅数字输出，请用小尾巴硬件音量键控制音量" else "已恢复常规数字音量"
+            if (enabled) "已开启满幅数字输出，请用小尾巴硬件音量键控制音量" else "已恢复可调音量（支持手机音量键与设备记忆）"
         )
     }
 
@@ -1265,10 +1297,186 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshUsbAudioStatus() {
+        app.usbHiResAudioManager.exclusiveController.refreshDeviceState(false)
         app.usbHiResAudioManager.refreshUsbDeviceAndNegotiate()
         val snap = app.usbHiResAudioManager.snapshot.value
         _snackbarMessages.tryEmit(
             if (snap.usbConnected) "已检测 USB DAC：${snap.usbDeviceName}" else "未检测到 USB 小尾巴接入"
         )
+    }
+
+    // ==================== 64-bit DSP Studio ====================
+
+    fun setDspBitPerfectBypass(bypass: Boolean) {
+        viewModelScope.launch { dspRepo.updateSettings { it.copy(bitPerfectBypass = bypass) } }
+        _snackbarMessages.tryEmit(
+            if (bypass) "已开启 Bit-Perfect 物理硬旁路（DSP 全关闭）" else "已解除硬旁路，允许 64-bit DSP 介入"
+        )
+    }
+
+    fun setPeqEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            dspRepo.updateSettings {
+                it.copy(
+                    bitPerfectBypass = if (enabled) false else it.bitPerfectBypass,
+                    peqEnabled = enabled
+                )
+            }
+        }
+    }
+
+    fun setPeqAutoPreamp(enabled: Boolean) {
+        viewModelScope.launch { dspRepo.updateSettings { it.copy(peqAutoPreamp = enabled) } }
+    }
+
+    fun setPeqManualPreampDb(db: Double) {
+        viewModelScope.launch {
+            dspRepo.updateSettings { it.copy(peqManualPreampDb = db.coerceIn(-24.0, 12.0)) }
+        }
+    }
+
+    fun setTpdfDitherEnabled(enabled: Boolean) {
+        viewModelScope.launch { dspRepo.updateSettings { it.copy(tpdfDitherEnabled = enabled) } }
+    }
+
+    fun updatePeqBand(index: Int, updated: PeqBand) {
+        viewModelScope.launch {
+            dspRepo.updateSettings { st ->
+                val list = st.peqBands.toMutableList()
+                if (index in list.indices) {
+                    list[index] = updated
+                }
+                st.copy(peqBands = list, activePeqPresetId = "")
+            }
+        }
+    }
+
+    fun addPeqBand() {
+        viewModelScope.launch {
+            dspRepo.updateSettings { st ->
+                if (st.peqBands.size >= 16) return@updateSettings st
+                val nextId = (st.peqBands.maxOfOrNull { it.id } ?: 0) + 1
+                st.copy(
+                    peqBands = st.peqBands + PeqBand(
+                        id = nextId,
+                        enabled = true,
+                        type = PeqFilterType.PEAK,
+                        freqHz = 1000.0,
+                        gainDb = 0.0,
+                        q = 1.41
+                    ),
+                    activePeqPresetId = ""
+                )
+            }
+        }
+    }
+
+    fun resetPeqFlat() {
+        viewModelScope.launch {
+            dspRepo.updateSettings {
+                it.copy(
+                    peqBands = DspSettings.defaultTenBandPeq(),
+                    peqManualPreampDb = 0.0,
+                    activePeqPresetId = "flat_10"
+                )
+            }
+        }
+        _snackbarMessages.tryEmit("PEQ 已重置为 10 段平直参考")
+    }
+
+    fun applyPeqPreset(preset: SavedPeqPreset) {
+        viewModelScope.launch {
+            dspRepo.updateSettings {
+                it.copy(
+                    bitPerfectBypass = false,
+                    peqEnabled = true,
+                    peqBands = preset.bands,
+                    peqManualPreampDb = preset.manualPreampDb,
+                    activePeqPresetId = preset.id
+                )
+            }
+        }
+        _snackbarMessages.tryEmit("已切换 PEQ 预设：${preset.name}")
+    }
+
+    fun togglePeqPresetFavorite(preset: SavedPeqPreset) {
+        viewModelScope.launch { dspRepo.togglePeqPresetFavorite(preset) }
+    }
+
+    fun deletePeqPreset(presetId: String) {
+        viewModelScope.launch { dspRepo.deletePeqPreset(presetId) }
+    }
+
+    fun importAutoEqTxt(uri: Uri) {
+        viewModelScope.launch {
+            dspRepo.importAutoEqFromUri(uri)
+                .onSuccess { preset ->
+                    _snackbarMessages.tryEmit("已导入 AutoEq：${preset.name}（${preset.bands.size} 段）")
+                }
+                .onFailure { err ->
+                    _snackbarMessages.tryEmit("导入失败：${err.message ?: "格式不受支持"}")
+                }
+        }
+    }
+
+    fun exportAutoEqTxt(uri: Uri) {
+        val cfg = dspStore.value.settings
+        viewModelScope.launch {
+            dspRepo.exportAutoEqToUri(uri, cfg.peqManualPreampDb, cfg.peqBands)
+                .onSuccess { _snackbarMessages.tryEmit("已导出 Equalizer APO / AutoEq 配置") }
+                .onFailure { err -> _snackbarMessages.tryEmit("导出失败：${err.message ?: "写入出错"}") }
+        }
+    }
+
+    fun setConvolverEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            dspRepo.updateSettings {
+                it.copy(
+                    bitPerfectBypass = if (enabled) false else it.bitPerfectBypass,
+                    convolverEnabled = enabled
+                )
+            }
+        }
+    }
+
+    fun setConvolverWetMix(wetMix: Double) {
+        viewModelScope.launch {
+            dspRepo.updateSettings { it.copy(convolverWetMix = wetMix.coerceIn(0.0, 1.0)) }
+        }
+    }
+
+    fun selectImpulse(item: SavedImpulseItem) {
+        viewModelScope.launch {
+            dspRepo.updateSettings {
+                it.copy(
+                    bitPerfectBypass = false,
+                    convolverEnabled = true,
+                    activeImpulseId = item.id
+                )
+            }
+        }
+        _snackbarMessages.tryEmit("已切换脉冲：${item.name}")
+    }
+
+    fun toggleImpulseFavorite(impulseId: String) {
+        viewModelScope.launch { dspRepo.toggleImpulseFavorite(impulseId) }
+    }
+
+    fun deleteImpulse(impulseId: String) {
+        viewModelScope.launch { dspRepo.deleteImpulse(impulseId) }
+    }
+
+    fun importImpulseFile(uri: Uri) {
+        viewModelScope.launch {
+            dspRepo.importImpulseFromUri(uri)
+                .onSuccess { item ->
+                    _snackbarMessages.tryEmit(
+                        "已导入脉冲：${item.name}（${AudioPathSnapshot.formatKhz(item.originalSampleRateHz)} · ${item.channelLayoutLabel}）"
+                    )
+                }
+                .onFailure { err ->
+                    _snackbarMessages.tryEmit("脉冲导入失败：${err.message ?: "文件不受支持"}")
+                }
+        }
     }
 }

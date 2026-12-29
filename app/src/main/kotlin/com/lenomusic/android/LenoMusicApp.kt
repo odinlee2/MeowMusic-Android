@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import com.lenomusic.android.data.LocalMusicDatabase
 import com.lenomusic.android.data.MusicRepository
 import com.lenomusic.android.data.SettingsRepository
+import com.lenomusic.android.dsp.DspRepository
 import com.lenomusic.android.playback.PlaybackController
 import com.lenomusic.android.playback.StreamCacheBridge
 import com.lenomusic.android.playback.UsbHiResAudioManager
@@ -22,6 +23,8 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
     lateinit var database: LocalMusicDatabase
         private set
     lateinit var settingsRepository: SettingsRepository
+        private set
+    lateinit var dspRepository: DspRepository
         private set
     lateinit var streamCacheBridge: StreamCacheBridge
         private set
@@ -54,10 +57,17 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
         httpClient = EngineHttpClient()
         database = LocalMusicDatabase(this)
         settingsRepository = SettingsRepository(this)
+        dspRepository = DspRepository(this)
         streamCacheBridge = StreamCacheBridge(this)
         usbHiResAudioManager = UsbHiResAudioManager(this).apply {
             onSaveDeviceVolume = { routeKey, pct ->
                 appScope.launch { settingsRepository.saveDeviceVolume(routeKey, pct) }
+            }
+        }
+        // Sync 64-bit DSP settings & impulse responses into native USB audio engine
+        appScope.launch(Dispatchers.Default) {
+            dspRepository.storeFlow.collect { dspSnap ->
+                usbHiResAudioManager.exclusiveController.applyDspStoreSnapshot(dspSnap, dspRepository)
             }
         }
         // Sync settings into UsbHiResAudioManager immediately on app launch (on Main dispatcher for audio callbacks)
