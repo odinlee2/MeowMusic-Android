@@ -1,0 +1,103 @@
+package com.lenomusic.android
+
+import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import com.lenomusic.android.data.LocalMusicDatabase
+import com.lenomusic.android.data.MusicRepository
+import com.lenomusic.android.data.SettingsRepository
+import com.lenomusic.android.playback.PlaybackController
+import com.lenomusic.android.playback.StreamCacheBridge
+import com.lenomusic.android.playback.UsbHiResAudioManager
+import com.lenomusic.engine.net.EngineHttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class LenoMusicApp : Application(), ImageLoaderFactory {
+    lateinit var httpClient: EngineHttpClient
+        private set
+    lateinit var database: LocalMusicDatabase
+        private set
+    lateinit var settingsRepository: SettingsRepository
+        private set
+    lateinit var streamCacheBridge: StreamCacheBridge
+        private set
+    lateinit var repository: MusicRepository
+        private set
+    lateinit var playbackController: PlaybackController
+        private set
+    lateinit var usbHiResAudioManager: UsbHiResAudioManager
+        private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun newImageLoader(): ImageLoader {
+        val coilClient = httpClient.okHttp.newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("User-Agent", EngineHttpClient.DEFAULT_UA)
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+        return ImageLoader.Builder(this)
+            .okHttpClient(coilClient)
+            .crossfade(true)
+            .build()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        httpClient = EngineHttpClient()
+        database = LocalMusicDatabase(this)
+        settingsRepository = SettingsRepository(this)
+        streamCacheBridge = StreamCacheBridge(this)
+        usbHiResAudioManager = UsbHiResAudioManager(this).apply {
+            onSaveDeviceVolume = { routeKey, pct ->
+                appScope.launch { settingsRepository.saveDeviceVolume(routeKey, pct) }
+            }
+        }
+        // Sync settings into UsbHiResAudioManager immediately on app launch (on Main dispatcher for audio callbacks)
+        appScope.launch(Dispatchers.Main.immediate) {
+            settingsRepository.settingsFlow.collect { cfg ->
+                usbHiResAudioManager.updatePreferences(
+                    bypass = cfg.usbDirectBypass,
+                    fixedVolume = cfg.fixedDigitalVolume,
+                    rememberVolume = cfg.rememberDeviceVolume,
+                    deviceVolumes = cfg.deviceVolumes
+                )
+            }
+        }
+        repository = MusicRepository(
+            context = this,
+            http = httpClient,
+            database = database,
+            settings = settingsRepository,
+            streamCache = streamCacheBridge
+        )
+        playbackController = PlaybackController(
+            context = this,
+            http = httpClient,
+            lyricFetcher = repository.lyricFetcher
+        ).apply {
+            connect()
+            onStreamTrackStarted = { track ->
+                appScope.launch {
+                    val cfg = settingsRepository.settingsFlow.first()
+                    if (cfg.keepStreamCacheAsDownload) {
+                        val alreadyLocal = repository.localTracksFlow.value.any {
+                            it.name.equals(track.name, ignoreCase = true) &&
+                                it.artist.equals(track.artist, ignoreCase = true)
+                        }
+                        if (!alreadyLocal) {
+                            repository.enqueueDownload(track)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

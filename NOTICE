@@ -1,0 +1,15 @@
+MeowMusic (喵喵音乐)
+
+This product includes software logic, protocol implementations, lyric parsing,
+audio tag writing, and chunked download designs ported and adapted from:
+
+  LenoMusic (https://github.com/cheng8214/LenoMusic)
+  Licensed under the Apache License, Version 2.0.
+
+Modifications in this repository:
+  - Ported the core search, crypto, lyric, tag-writing, and Range download engine
+    from Leno to a standalone Kotlin JVM module (`:music-engine`).
+  - Built a native Android application (`:app`) using Jetpack Compose and Media3
+    (ExoPlayer), adding Apple HIG-inspired UI, library/download categorization,
+    USB DAC Hi-Res / Android 14+ Bit-Perfect audio path negotiation, and
+    per-device volume memory.

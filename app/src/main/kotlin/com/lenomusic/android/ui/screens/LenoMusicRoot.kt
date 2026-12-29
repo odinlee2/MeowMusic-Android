@@ -1,0 +1,632 @@
+package com.lenomusic.android.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lenomusic.android.ui.components.LivingTrackCapsule
+import com.lenomusic.android.ui.state.AppViewModel
+import com.lenomusic.android.ui.state.LibraryRoute
+import com.lenomusic.android.ui.state.RootTab
+import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.engine.model.DownloadStatus
+import com.lenomusic.engine.model.SongTrack
+import com.lenomusic.engine.model.TrackClassifier
+import com.lenomusic.engine.model.TrackLanguage
+
+/**
+ * Adaptive root container (layout.md > Adaptability > Size classes):
+ * - Compact (< 600dp): 3-tab Bottom NavigationBar + floating Living Track Capsule
+ * - Expanded (>= 600dp): NavigationRail + 55/45 split-pane (Master list + persistent Now Playing stage)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LenoMusicRoot(viewModel: AppViewModel) {
+    val colors = LenoTheme.colors
+    val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+    val libraryBackStack by viewModel.libraryBackStack.collectAsStateWithLifecycle()
+    val libraryRoute = libraryBackStack.lastOrNull() ?: LibraryRoute.Home
+    val downloadsSeg by viewModel.downloadsSegment.collectAsStateWithLifecycle()
+    val downloadsCategory by viewModel.downloadsCategory.collectAsStateWithLifecycle()
+    val searchViewMode by viewModel.searchViewMode.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val audioPath by viewModel.audioPath.collectAsStateWithLifecycle()
+    val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
+    val trackLanguages by viewModel.trackLanguages.collectAsStateWithLifecycle()
+    val tasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val history by viewModel.downloadHistory.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
+    val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+    val inspectTrack by viewModel.inspectTrack.collectAsStateWithLifecycle()
+    val deleteCandidate by viewModel.deleteCandidate.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        viewModel.snackbarMessages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val downloadedKeys = remember(history, localTracks) {
+        buildSet {
+            history.filter { it.status == DownloadStatus.COMPLETED }.forEach { add(it.uniqueKey) }
+            localTracks.forEach { add(it.uniqueKey) }
+        }
+    }
+    val activeDownloadCount = remember(tasks) {
+        tasks.count { it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RESOLVING, DownloadStatus.DOWNLOADING, DownloadStatus.TAGGING) }
+    }
+
+    // Predictive Back handling for overlays and nested Library pages
+    BackHandler(enabled = showNowPlaying || showSettings || (activeTab == RootTab.LIBRARY && libraryBackStack.size > 1)) {
+        when {
+            showNowPlaying -> viewModel.closeNowPlaying()
+            showSettings -> viewModel.closeSettings()
+            else -> viewModel.popLibraryBack()
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(colors.surfaceCanvas)) {
+        val isExpanded = maxWidth >= 600.dp
+
+        if (isExpanded) {
+            // Tablet / Unfolded Split Layout
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                containerColor = colors.surfaceCanvas
+            ) { innerPad ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPad)
+                        .statusBarsPadding()
+                ) {
+                    NavigationRail(
+                        containerColor = colors.surfaceCard
+                    ) {
+                        Spacer(Modifier.height(12.dp))
+                        RootTab.entries.forEach { tab ->
+                            NavigationRailItem(
+                                selected = activeTab == tab,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = { TabIconWithBadge(tab, activeDownloadCount) },
+                                label = { Text(tab.label) }
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        NavigationRailItem(
+                            selected = showSettings,
+                            onClick = { viewModel.openSettings() },
+                            icon = { Icon(Icons.Rounded.Settings, contentDescription = "设置") },
+                            label = { Text("设置") }
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    VerticalDivider(color = colors.hairline)
+
+                    Box(modifier = Modifier.weight(0.55f).fillMaxHeight()) {
+                        TabContentHost(
+                            activeTab = activeTab,
+                            libraryRoute = libraryRoute,
+                            downloadsSeg = downloadsSeg,
+                            downloadsCategory = downloadsCategory,
+                            searchViewMode = searchViewMode,
+                            viewModel = viewModel,
+                            localTracks = localTracks,
+                            trackLanguages = trackLanguages,
+                            favorites = favorites,
+                            tasks = tasks,
+                            history = history,
+                            recentSearches = recentSearches,
+                            searchState = searchState,
+                            settings = settings,
+                            downloadedKeys = downloadedKeys,
+                            currentPlayingKey = playback.currentTrack?.uniqueKey,
+                            bottomContentPadding = PaddingValues(bottom = 24.dp)
+                        )
+                    }
+
+                    VerticalDivider(color = colors.hairline)
+
+                    Box(modifier = Modifier.weight(0.45f).fillMaxHeight()) {
+                        if (playback.currentTrack != null) {
+                            NowPlayingView(
+                                playback = playback,
+                                audioPath = audioPath,
+                                lyricMode = settings.lyricMode,
+                                isFavorite = playback.currentTrack?.uniqueKey in favorites,
+                                showDismissHeader = false,
+                                onDismiss = {},
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onNext = viewModel::nextTrack,
+                                onPrevious = viewModel::previousTrack,
+                                onSeekTo = viewModel::seekTo,
+                                onCycleLoopMode = viewModel::cycleLoopMode,
+                                onCycleLyricMode = viewModel::cycleLyricMode,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onDownloadCurrent = { viewModel.downloadTrack(it) },
+                                onInspectTrack = viewModel::openTrackDetails,
+                                onToggleUsbBypass = viewModel::setUsbDirectBypass,
+                                onSetCurrentVolume = viewModel::setCurrentDeviceVolume,
+                                onSelectQueueIndex = { idx -> viewModel.playFromList(playback.queue, idx) }
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(colors.surfaceCard),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("选择任意歌曲开始播放", color = colors.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Compact Phone Layout: 3-Tab Bottom NavigationBar + Floating Living Track Capsule
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                containerColor = colors.surfaceCanvas,
+                bottomBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceCanvas)
+                            .navigationBarsPadding()
+                    ) {
+                        if (playback.currentTrack != null && !searchState.multiSelectMode) {
+                            LivingTrackCapsule(
+                                playback = playback,
+                                onExpand = viewModel::openNowPlaying,
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onNext = viewModel::nextTrack
+                            )
+                        }
+                        NavigationBar(
+                            containerColor = colors.surfaceCard,
+                            tonalElevation = 0.dp
+                        ) {
+                            RootTab.entries.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = activeTab == tab,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    icon = { TabIconWithBadge(tab, activeDownloadCount) },
+                                    label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = colors.accentText,
+                                        selectedTextColor = colors.accentText,
+                                        unselectedIconColor = colors.textSecondary,
+                                        unselectedTextColor = colors.textSecondary,
+                                        indicatorColor = colors.accentText.copy(alpha = 0.12f)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPad ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                ) {
+                    TabContentHost(
+                        activeTab = activeTab,
+                        libraryRoute = libraryRoute,
+                        downloadsSeg = downloadsSeg,
+                        downloadsCategory = downloadsCategory,
+                        searchViewMode = searchViewMode,
+                        viewModel = viewModel,
+                        localTracks = localTracks,
+                        trackLanguages = trackLanguages,
+                        favorites = favorites,
+                        tasks = tasks,
+                        history = history,
+                        recentSearches = recentSearches,
+                        searchState = searchState,
+                        settings = settings,
+                        downloadedKeys = downloadedKeys,
+                        currentPlayingKey = playback.currentTrack?.uniqueKey,
+                        bottomContentPadding = PaddingValues(bottom = innerPad.calculateBottomPadding() + 16.dp)
+                    )
+                }
+            }
+        }
+
+        // Full-Screen Now Playing Sheet Overlay (Phone)
+        AnimatedVisibility(
+            visible = !isExpanded && showNowPlaying && playback.currentTrack != null,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+        ) {
+            NowPlayingView(
+                playback = playback,
+                audioPath = audioPath,
+                lyricMode = settings.lyricMode,
+                isFavorite = playback.currentTrack?.uniqueKey in favorites,
+                showDismissHeader = true,
+                onDismiss = viewModel::closeNowPlaying,
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onNext = viewModel::nextTrack,
+                onPrevious = viewModel::previousTrack,
+                onSeekTo = viewModel::seekTo,
+                onCycleLoopMode = viewModel::cycleLoopMode,
+                onCycleLyricMode = viewModel::cycleLyricMode,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onDownloadCurrent = { viewModel.downloadTrack(it) },
+                onInspectTrack = viewModel::openTrackDetails,
+                onToggleUsbBypass = viewModel::setUsbDirectBypass,
+                onSetCurrentVolume = viewModel::setCurrentDeviceVolume,
+                onSelectQueueIndex = { idx -> viewModel.playFromList(playback.queue, idx) }
+            )
+        }
+
+        // Secondary Settings Screen Overlay
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            SettingsScreen(
+                settings = settings,
+                audioPath = audioPath,
+                downloadsDirPath = viewModel.downloadsDirPath,
+                onBack = viewModel::closeSettings,
+                onToggleSource = viewModel::toggleSource,
+                onSetLimit = viewModel::setLimitPerSource,
+                onSetWorkers = viewModel::setDownloadWorkers,
+                onSetDownloadLyric = viewModel::setDownloadLyricDefault,
+                onSetLyricMode = viewModel::setLyricMode,
+                onSetSaveCover = viewModel::setSaveCoverFile,
+                onSetEmbedTags = viewModel::setEmbedTags,
+                onSetNameOrder = viewModel::setNameOrder,
+                onSetFolderMode = viewModel::setDownloadFolderMode,
+                onSetKeepStreamCache = viewModel::setKeepStreamCache,
+                onSetUsbDirectBypass = viewModel::setUsbDirectBypass,
+                onSetFixedDigitalVolume = viewModel::setFixedDigitalVolume,
+                onSetRememberDeviceVolume = viewModel::setRememberDeviceVolume,
+                onSetCurrentDeviceVolume = viewModel::setCurrentDeviceVolume,
+                onSetSavedDeviceVolume = viewModel::setSavedVolumeForDevice,
+                onRefreshUsbStatus = viewModel::refreshUsbAudioStatus,
+                onClearStreamCache = viewModel::clearStreamCache
+            )
+        }
+    }
+
+    // Track Details & Actions BottomSheet (Medium detent progressive disclosure)
+    inspectTrack?.let { track ->
+        ModalBottomSheet(onDismissRequest = viewModel::closeTrackDetails) {
+            TrackDetailSheetContent(
+                track = track,
+                isFavorite = track.uniqueKey in favorites,
+                onJumpToAlbum = {
+                    viewModel.closeTrackDetails()
+                    viewModel.jumpToAlbumOf(track)
+                },
+                onJumpToArtist = {
+                    viewModel.closeTrackDetails()
+                    viewModel.jumpToArtistOf(track)
+                },
+                onDownloadAudio = {
+                    viewModel.downloadTrack(track, lyricOnly = false)
+                    viewModel.closeTrackDetails()
+                },
+                onDownloadLyricOnly = {
+                    viewModel.downloadTrack(track, lyricOnly = true)
+                    viewModel.closeTrackDetails()
+                },
+                onToggleFavorite = {
+                    viewModel.toggleFavorite(track)
+                    viewModel.closeTrackDetails()
+                },
+                onDeleteLocal = {
+                    viewModel.closeTrackDetails()
+                    viewModel.requestDeleteLocalTrack(track)
+                }
+            )
+        }
+    }
+
+    // Irreversible Destructive Action Confirmation (alerts.md > Best practices)
+    deleteCandidate?.let { target ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDeleteDialog,
+            title = { Text("删除本地音频？") },
+            text = {
+                Text("将从存储中移除《${target.name}》及其关联的本地歌词与封面文件，此操作不可撤销。")
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmDeleteLocalTrack) {
+                    Text("确认删除", color = colors.signalDanger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissDeleteDialog) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TabIconWithBadge(tab: RootTab, activeDownloads: Int) {
+    val icon: ImageVector = when (tab) {
+        RootTab.LIBRARY -> Icons.Rounded.LibraryMusic
+        RootTab.SEARCH -> Icons.Rounded.Search
+        RootTab.DOWNLOADS -> Icons.Rounded.Download
+    }
+    if (tab == RootTab.DOWNLOADS && activeDownloads > 0) {
+        BadgedBox(badge = { Badge { Text(activeDownloads.toString()) } }) {
+            Icon(icon, contentDescription = tab.label)
+        }
+    } else {
+        Icon(icon, contentDescription = tab.label)
+    }
+}
+
+@Composable
+private fun TabContentHost(
+    activeTab: RootTab,
+    libraryRoute: LibraryRoute,
+    downloadsSeg: com.lenomusic.android.ui.state.DownloadsSegment,
+    downloadsCategory: com.lenomusic.android.ui.state.DownloadsCategory,
+    searchViewMode: com.lenomusic.android.ui.state.SearchViewMode,
+    viewModel: AppViewModel,
+    localTracks: List<SongTrack>,
+    trackLanguages: Map<String, TrackLanguage>,
+    favorites: Set<String>,
+    tasks: List<com.lenomusic.engine.model.DownloadTaskItem>,
+    history: List<com.lenomusic.android.data.DownloadHistoryEntry>,
+    recentSearches: List<String>,
+    searchState: com.lenomusic.android.ui.state.SearchUiState,
+    settings: com.lenomusic.android.data.AppSettings,
+    downloadedKeys: Set<String>,
+    currentPlayingKey: String?,
+    bottomContentPadding: PaddingValues
+) {
+    when (activeTab) {
+        RootTab.LIBRARY -> LibraryScreen(
+            route = libraryRoute,
+            localTracks = localTracks,
+            trackLanguages = trackLanguages,
+            favorites = favorites,
+            currentPlayingKey = currentPlayingKey,
+            onNavigate = viewModel::navigateLibrary,
+            onPopBack = { viewModel.popLibraryBack() },
+            onPlayTrack = viewModel::playFromList,
+            onPlayAll = { list, shuffle ->
+                val target = if (shuffle) list.shuffled() else list
+                viewModel.playFromList(target, 0)
+            },
+            onRefresh = viewModel::refreshLocalLibrary,
+            onOpenSettings = viewModel::openSettings,
+            onGoToSearch = { viewModel.selectTab(RootTab.SEARCH) },
+            onInspectTrack = viewModel::openTrackDetails,
+            bottomContentPadding = bottomContentPadding
+        )
+
+        RootTab.SEARCH -> SearchScreen(
+            searchState = searchState,
+            viewMode = searchViewMode,
+            settings = settings,
+            recentSearches = recentSearches,
+            downloadedKeys = downloadedKeys,
+            currentPlayingKey = currentPlayingKey,
+            onSelectViewMode = viewModel::selectSearchViewMode,
+            onQueryChange = viewModel::updateSearchQuery,
+            onSubmitSearch = viewModel::submitSearch,
+            onClearSearchHistory = viewModel::clearSearchHistory,
+            onToggleSource = viewModel::toggleSource,
+            onSetFormatFilter = viewModel::setFormatFilter,
+            onToggleShowHidden = viewModel::toggleShowHiddenRows,
+            onRetryHidden = viewModel::retryHiddenSearchTracks,
+            onToggleMultiSelect = viewModel::toggleMultiSelect,
+            onToggleSelectTrack = viewModel::toggleSelectTrack,
+            onSelectAllVisible = viewModel::selectAllVisible,
+            onDownloadSelected = viewModel::downloadSelectedTracks,
+            onDownloadCategoryGroup = viewModel::downloadCategoryGroup,
+            onPlayTrack = viewModel::playFromList,
+            onDownloadTrack = { viewModel.downloadTrack(it) },
+            onInspectTrack = viewModel::openTrackDetails,
+            bottomContentPadding = bottomContentPadding
+        )
+
+        RootTab.DOWNLOADS -> DownloadsScreen(
+            segment = downloadsSeg,
+            category = downloadsCategory,
+            tasks = tasks,
+            history = history,
+            localTracks = localTracks,
+            trackLanguages = trackLanguages,
+            settings = settings,
+            currentPlayingKey = currentPlayingKey,
+            onSelectSegment = viewModel::selectDownloadsSegment,
+            onSelectCategory = viewModel::selectDownloadsCategory,
+            onSetFolderMode = viewModel::setDownloadFolderMode,
+            onOrganizeFolders = viewModel::organizeDownloadedFolders,
+            onOpenLibraryRoute = viewModel::navigateLibrary,
+            onPauseTask = viewModel::pauseTask,
+            onResumeTask = viewModel::resumeTask,
+            onCancelTask = viewModel::cancelTask,
+            onPauseAll = viewModel::pauseAllDownloads,
+            onResumeAll = viewModel::resumeAllDownloads,
+            onRedownloadHistory = viewModel::redownloadFromHistory,
+            onClearHistory = viewModel::clearDownloadHistory,
+            onBatchRename = viewModel::batchRenameByCurrentOrder,
+            onOrganizeLyrics = viewModel::organizeLyricsAndTags,
+            onPlayLocal = viewModel::playFromList,
+            onInspectTrack = viewModel::openTrackDetails,
+            bottomContentPadding = bottomContentPadding
+        )
+    }
+}
+
+@Composable
+private fun TrackDetailSheetContent(
+    track: SongTrack,
+    isFavorite: Boolean,
+    onJumpToAlbum: () -> Unit,
+    onJumpToArtist: () -> Unit,
+    onDownloadAudio: () -> Unit,
+    onDownloadLyricOnly: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDeleteLocal: () -> Unit
+) {
+    val colors = LenoTheme.colors
+    val primaryArtist = TrackClassifier.splitArtists(track.artist).first()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+    ) {
+        Text(text = track.name, style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+        )
+        Spacer(Modifier.height(8.dp))
+        val meta = buildString {
+            append("格式：${track.ext.uppercase().ifBlank { "未知" }}")
+            if (track.sizeText.isNotBlank()) append("  ·  大小：${track.sizeText}")
+            append("  ·  来源：${if (track.localPath.isNotBlank()) "本地文件" else track.source.displayName}")
+        }
+        Text(text = meta, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+        if (track.localPath.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(text = "路径：${track.localPath}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        }
+
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = colors.hairline)
+
+        SheetActionRow(
+            icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            label = if (isFavorite) "取消收藏" else "加入收藏",
+            onClick = onToggleFavorite
+        )
+
+        if (track.localPath.isNotBlank()) {
+            if (track.album.isNotBlank()) {
+                SheetActionRow(
+                    icon = Icons.Rounded.Album,
+                    label = "前往专辑《${track.album}》",
+                    onClick = onJumpToAlbum
+                )
+            }
+            SheetActionRow(
+                icon = Icons.Rounded.Person,
+                label = "前往艺人「$primaryArtist」",
+                onClick = onJumpToArtist
+            )
+        }
+
+        if (track.localPath.isBlank()) {
+            SheetActionRow(
+                icon = Icons.Rounded.Download,
+                label = "下载到本地曲库（含封面与歌词标签）",
+                onClick = onDownloadAudio
+            )
+            SheetActionRow(
+                icon = Icons.Rounded.Lyrics,
+                label = "仅下载歌词（.lrc / .lrcx）",
+                onClick = onDownloadLyricOnly
+            )
+        } else {
+            SheetActionRow(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "删除本地音频文件",
+                isDanger = true,
+                onClick = onDeleteLocal
+            )
+        }
+    }
+}
+
+@Composable
+private fun SheetActionRow(
+    icon: ImageVector,
+    label: String,
+    isDanger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = LenoTheme.colors
+    val tint = if (isDanger) colors.signalDanger else colors.textPrimary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, color = tint)
+    }
+}

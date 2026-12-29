@@ -1,0 +1,434 @@
+package com.lenomusic.android.data
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Environment
+import com.lenomusic.android.playback.StreamCacheBridge
+import com.lenomusic.engine.download.RangeDownloadEngine
+import com.lenomusic.engine.lyric.LyricFetcher
+import com.lenomusic.engine.model.DownloadFolderMode
+import com.lenomusic.engine.model.DownloadOptions
+import com.lenomusic.engine.model.DownloadStatus
+import com.lenomusic.engine.model.DownloadTaskItem
+import com.lenomusic.engine.model.FormatUtils
+import com.lenomusic.engine.model.NameOrder
+import com.lenomusic.engine.model.ProbeState
+import com.lenomusic.engine.model.SearchSnapshot
+import com.lenomusic.engine.model.SongTrack
+import com.lenomusic.engine.model.SourceId
+import com.lenomusic.engine.model.TrackClassifier
+import com.lenomusic.engine.model.TrackLanguage
+import com.lenomusic.engine.net.EngineHttpClient
+import com.lenomusic.engine.search.TwoStageSearchEngine
+import com.lenomusic.engine.tag.AudioTagPayload
+import com.lenomusic.engine.tag.AudioTagWriter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Central coordinator combining LenoMusic's multi-source search, concurrent Range downloader,
+ * local library scanner, batch rename, and lyric/tag repair utilities.
+ */
+class MusicRepository(
+    private val context: Context,
+    val http: EngineHttpClient,
+    val database: LocalMusicDatabase,
+    val settings: SettingsRepository,
+    val streamCache: StreamCacheBridge
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val lyricFetcher = LyricFetcher(http)
+    private val searchEngine = TwoStageSearchEngine(http)
+    private val downloadEngine = RangeDownloadEngine(http, lyricFetcher)
+
+    private val runningJobs = ConcurrentHashMap<String, Job>()
+    private val pausedFlags = ConcurrentHashMap<String, Boolean>()
+    @Volatile
+    private var workerSemaphore = Semaphore(4)
+
+    private val _localTracks = MutableStateFlow<List<SongTrack>>(emptyList())
+    val localTracksFlow: StateFlow<List<SongTrack>> = _localTracks.asStateFlow()
+
+    private val _trackLanguages = MutableStateFlow<Map<String, TrackLanguage>>(emptyMap())
+    val trackLanguagesFlow: StateFlow<Map<String, TrackLanguage>> = _trackLanguages.asStateFlow()
+
+    val downloadsDir: File
+        get() {
+            val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+            return File(base, "LenoMusic").apply { mkdirs() }
+        }
+
+    init {
+        scope.launch {
+            settings.settingsFlow.collect { s ->
+                workerSemaphore = Semaphore(s.downloadWorkers.coerceIn(1, 16))
+            }
+        }
+        refreshLocalLibrary()
+    }
+
+    fun search(keyword: String, sources: Set<SourceId>, limit: Int): Flow<SearchSnapshot> {
+        database.addSearchKeyword(keyword)
+        return searchEngine.search(keyword, sources, limit)
+    }
+
+    fun retryHidden(snapshot: SearchSnapshot): Flow<SearchSnapshot> =
+        searchEngine.retryHidden(snapshot)
+
+    fun refreshLocalLibrary() {
+        scope.launch {
+            val scanned = scanLocalAudioFiles()
+            _localTracks.value = scanned
+            val langMap = scanned.associate { track ->
+                val audio = File(track.localPath)
+                val lrcSample = File(audio.parentFile, "${audio.nameWithoutExtension}.lrc")
+                    .takeIf { it.exists() }
+                    ?.let { f -> runCatching { f.readText(Charsets.UTF_8).take(800) }.getOrDefault("") }
+                    .orEmpty()
+                (track.localPath.ifBlank { track.uniqueKey }) to TrackClassifier.detectLanguage(track, lrcSample)
+            }
+            _trackLanguages.value = langMap
+        }
+    }
+
+    private val embeddedCoverCacheDir: File
+        get() = File(context.cacheDir, "embedded_covers").apply { mkdirs() }
+
+    private fun scanLocalAudioFiles(): List<SongTrack> {
+        val dir = downloadsDir
+        val files = dir.walkTopDown()
+            .filter { it.isFile && FormatUtils.isPlayableFormat(it.extension) }
+            .sortedByDescending { it.lastModified() }
+            .toList()
+
+        // Index download history by outputPath and title+artist as cover/source fallback
+        val historyEntries = database.historyFlow.value
+        val historyByPath = historyEntries.associateBy { it.outputPath }
+        val historyTracksByTitle = historyEntries.mapNotNull { entry ->
+            database.decodeTrack(entry.trackJson)?.let { "${entry.title.lowercase()}|${entry.artist.lowercase()}" to it }
+        }.toMap()
+
+        return files.map { file ->
+            val stem = file.nameWithoutExtension
+            val sepIdx = stem.lastIndexOf(" - ")
+            val parsedName = if (sepIdx > 0) stem.substring(0, sepIdx).trim() else stem
+            val parsedArtist = if (sepIdx > 0) stem.substring(sepIdx + 3).trim() else ""
+
+            var title = parsedName
+            var artist = parsedArtist
+            var album = ""
+            var durationSec = 0
+            var embeddedArt: ByteArray? = null
+
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.absolutePath)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                        ?.takeIf { it.isNotBlank() }?.let { title = it }
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                        ?.takeIf { it.isNotBlank() }?.let { artist = it }
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                        ?.takeIf { it.isNotBlank() }?.let { album = it }
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.let { durationSec = (it / 1000L).toInt() }
+                    embeddedArt = retriever.embeddedPicture
+                } finally {
+                    retriever.release()
+                }
+            }
+
+            val historyEntry = historyByPath[file.absolutePath]
+            val historyTrack = historyEntry?.let { database.decodeTrack(it.trackJson) }
+                ?: historyTracksByTitle["${title.lowercase()}|${artist.lowercase()}"]
+
+            // 1. Standalone sidecar cover (.jpg / .png) in same folder as audio
+            val parentFolder = file.parentFile ?: dir
+            val sidecarCover = File(parentFolder, "${file.nameWithoutExtension}.jpg").takeIf { it.exists() && it.length() > 128 }
+                ?: File(parentFolder, "${file.nameWithoutExtension}.png").takeIf { it.exists() && it.length() > 128 }
+
+            // 2. Extract embedded artwork from FLAC/MP3 tags into cache for fast Coil + MediaSession loading
+            val coverUri = when {
+                sidecarCover != null -> Uri.fromFile(sidecarCover).toString()
+                embeddedArt != null && embeddedArt!!.size > 128 -> {
+                    val keyHash = "${file.name}_${file.lastModified()}".hashCode().toUInt().toString(16)
+                    val cached = File(embeddedCoverCacheDir, "$keyHash.jpg")
+                    if (!cached.exists() || cached.length() != embeddedArt!!.size.toLong()) {
+                        runCatching { cached.writeBytes(embeddedArt!!) }
+                    }
+                    if (cached.exists() && cached.length() > 128) Uri.fromFile(cached).toString() else ""
+                }
+                !historyTrack?.coverUrl.isNullOrBlank() -> historyTrack!!.coverUrl
+                else -> ""
+            }
+
+            SongTrack(
+                id = historyTrack?.id?.ifBlank { file.name } ?: file.name,
+                name = title,
+                artist = artist.ifBlank { "本地曲目" },
+                album = album,
+                durationSec = durationSec,
+                ext = file.extension.lowercase(),
+                sizeBytes = file.length(),
+                source = historyTrack?.source ?: SourceId.KUWO,
+                coverUrl = coverUri,
+                localPath = file.absolutePath,
+                probeState = ProbeState.READY
+            )
+        }
+    }
+
+    fun enqueueDownload(track: SongTrack, optionsOverride: DownloadOptions? = null) {
+        scope.launch {
+            val opts = optionsOverride ?: settings.settingsFlow.first().toDownloadOptions()
+            val taskId = UUID.randomUUID().toString()
+            val item = DownloadTaskItem(
+                taskId = taskId,
+                track = track,
+                options = opts,
+                status = DownloadStatus.QUEUED,
+                totalBytes = track.sizeBytes
+            )
+            database.upsertTask(item)
+            launchDownloadWorker(item)
+        }
+    }
+
+    fun enqueueBatch(
+        tracks: List<SongTrack>,
+        lyricOnly: Boolean = false,
+        folderModeOverride: DownloadFolderMode? = null
+    ) {
+        scope.launch {
+            val opts = settings.settingsFlow.first().toDownloadOptions(
+                lyricOnly = lyricOnly,
+                folderModeOverride = folderModeOverride
+            )
+            for (track in tracks) {
+                val item = DownloadTaskItem(
+                    taskId = UUID.randomUUID().toString(),
+                    track = track,
+                    options = opts,
+                    status = DownloadStatus.QUEUED,
+                    totalBytes = track.sizeBytes
+                )
+                database.upsertTask(item)
+                launchDownloadWorker(item)
+            }
+        }
+    }
+
+    fun pauseTask(taskId: String) {
+        pausedFlags[taskId] = true
+        runningJobs.remove(taskId)?.cancel()
+        val existing = database.tasksFlow.value.firstOrNull { it.taskId == taskId } ?: return
+        database.upsertTask(
+            existing.copy(
+                status = DownloadStatus.PAUSED,
+                speedBytesPerSec = 0L,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun resumeTask(taskId: String) {
+        val existing = database.tasksFlow.value.firstOrNull { it.taskId == taskId } ?: return
+        pausedFlags.remove(taskId)
+        val queued = existing.copy(
+            status = DownloadStatus.QUEUED,
+            errorMessage = "",
+            updatedAtMs = System.currentTimeMillis()
+        )
+        database.upsertTask(queued)
+        launchDownloadWorker(queued)
+    }
+
+    fun pauseAll() {
+        database.tasksFlow.value
+            .filter { it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RESOLVING, DownloadStatus.DOWNLOADING) }
+            .forEach { pauseTask(it.taskId) }
+    }
+
+    fun resumeAll() {
+        database.tasksFlow.value
+            .filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED }
+            .forEach { resumeTask(it.taskId) }
+    }
+
+    fun cancelTask(taskId: String, deletePartialFile: Boolean = false) {
+        pausedFlags[taskId] = true
+        runningJobs.remove(taskId)?.cancel()
+        val existing = database.tasksFlow.value.firstOrNull { it.taskId == taskId }
+        if (deletePartialFile && existing != null && existing.outputPath.isNotBlank()) {
+            File("${existing.outputPath}.part").delete()
+        }
+        database.deleteTask(taskId)
+    }
+
+    private fun launchDownloadWorker(initialItem: DownloadTaskItem) {
+        val job = scope.launch {
+            workerSemaphore.withPermit {
+                if (pausedFlags[initialItem.taskId] == true) return@withPermit
+                val preCached = streamCache.findReusablePart(initialItem.track)
+                val result = downloadEngine.executeTask(
+                    initialTask = initialItem,
+                    outputDir = downloadsDir,
+                    preCachedPartFile = preCached,
+                    isPausedOrCancelled = { pausedFlags[initialItem.taskId] == true },
+                    onUpdate = { updated -> database.upsertTask(updated) }
+                )
+                if (result.status == DownloadStatus.COMPLETED) {
+                    database.recordHistory(result)
+                    database.deleteTask(result.taskId)
+                    refreshLocalLibrary()
+                } else if (result.status == DownloadStatus.FAILED) {
+                    database.recordHistory(result)
+                }
+            }
+            runningJobs.remove(initialItem.taskId)
+        }
+        runningJobs[initialItem.taskId] = job
+    }
+
+    suspend fun deleteLocalTrack(track: SongTrack): Boolean = withContext(Dispatchers.IO) {
+        if (track.localPath.isBlank()) return@withContext false
+        val audio = File(track.localPath)
+        val stem = audio.nameWithoutExtension
+        val parent = audio.parentFile
+        val deleted = audio.delete()
+        if (parent != null) {
+            File(parent, "$stem.lrc").delete()
+            File(parent, "$stem.lrcx").delete()
+            File(parent, "$stem.jpg").delete()
+        }
+        refreshLocalLibrary()
+        deleted
+    }
+
+    /**
+     * Port of LenoMusic's batch rename for downloaded files + sidecar .lrc/.lrcx/.jpg files.
+     */
+    suspend fun batchRenameDownloaded(order: NameOrder): Int = withContext(Dispatchers.IO) {
+        val tracks = _localTracks.value
+        var renamed = 0
+        for (t in tracks) {
+            val oldAudio = File(t.localPath)
+            if (!oldAudio.exists()) continue
+            val newName = t.buildFileName(order, oldAudio.extension)
+            if (newName == oldAudio.name) continue
+            val parent = oldAudio.parentFile ?: continue
+            val newAudio = File(parent, newName)
+            if (newAudio.exists()) continue
+            val oldStem = oldAudio.nameWithoutExtension
+            val newStem = newAudio.nameWithoutExtension
+            if (oldAudio.renameTo(newAudio)) {
+                renamed++
+                listOf("lrc", "lrcx", "jpg").forEach { ext ->
+                    val oldSide = File(parent, "$oldStem.$ext")
+                    if (oldSide.exists()) {
+                        oldSide.renameTo(File(parent, "$newStem.$ext"))
+                    }
+                }
+            }
+        }
+        if (renamed > 0) refreshLocalLibrary()
+        renamed
+    }
+
+    /**
+     * Organizes all existing downloaded audio + sidecar (.lrc/.lrcx/.jpg/.png) files into
+     * folders matching the selected DownloadFolderMode (Flat / Artist / Artist-Album / Language),
+     * then prunes empty leftover folders.
+     */
+    suspend fun organizeDownloadedByFolderMode(mode: DownloadFolderMode): Int = withContext(Dispatchers.IO) {
+        val root = downloadsDir
+        val tracks = _localTracks.value
+        val langs = _trackLanguages.value
+        var movedCount = 0
+
+        for (track in tracks) {
+            val oldAudio = File(track.localPath)
+            if (!oldAudio.exists()) continue
+            val detectedLang = langs[track.localPath.ifBlank { track.uniqueKey }]
+            val subRel = track.buildSubFolderPath(mode, detectedLang)
+            val targetDir = if (subRel.isBlank()) root else File(root, subRel).apply { mkdirs() }
+            val newAudio = File(targetDir, oldAudio.name)
+            if (oldAudio.canonicalPath == newAudio.canonicalPath || newAudio.exists()) continue
+
+            val oldParent = oldAudio.parentFile ?: continue
+            val stem = oldAudio.nameWithoutExtension
+            val moved = oldAudio.renameTo(newAudio) || runCatching {
+                oldAudio.copyTo(newAudio, overwrite = false)
+                oldAudio.delete()
+            }.getOrDefault(false)
+
+            if (moved) {
+                movedCount++
+                listOf("lrc", "lrcx", "jpg", "png").forEach { ext ->
+                    val oldSide = File(oldParent, "$stem.$ext")
+                    if (oldSide.exists()) {
+                        val newSide = File(targetDir, "$stem.$ext")
+                        if (!oldSide.renameTo(newSide)) {
+                            runCatching {
+                                oldSide.copyTo(newSide, overwrite = true)
+                                oldSide.delete()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prune empty sub-folders left behind after re-organization
+        root.walkBottomUp().forEach { f ->
+            if (f.isDirectory && f.canonicalPath != root.canonicalPath && f.listFiles().isNullOrEmpty()) {
+                f.delete()
+            }
+        }
+
+        if (movedCount > 0) refreshLocalLibrary()
+        movedCount
+    }
+
+    suspend fun organizeAndEmbedMissingLyrics(): Int = withContext(Dispatchers.IO) {
+        val currentSettings = settings.settingsFlow.first()
+        var updated = 0
+        for (t in _localTracks.value) {
+            val audio = File(t.localPath)
+            if (!audio.exists()) continue
+            val lrcFile = File(audio.parentFile, "${audio.nameWithoutExtension}.lrc")
+            val coverFile = File(audio.parentFile, "${audio.nameWithoutExtension}.jpg")
+            val lrcText = if (lrcFile.exists()) runCatching { lrcFile.readText(Charsets.UTF_8) }.getOrDefault("") else ""
+            val covBytes = if (coverFile.exists()) runCatching { coverFile.readBytes() }.getOrNull() else null
+            if (lrcText.isNotBlank() || covBytes != null) {
+                val ok = AudioTagWriter.writeTags(
+                    audio,
+                    AudioTagPayload(
+                        title = t.name,
+                        artist = t.artist,
+                        album = t.album,
+                        lyrics = lrcText.removePrefix("\uFEFF"),
+                        coverBytes = covBytes
+                    )
+                )
+                if (ok) updated++
+            }
+        }
+        updated
+    }
+}

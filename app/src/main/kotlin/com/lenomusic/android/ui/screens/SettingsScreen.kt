@@ -1,0 +1,506 @@
+package com.lenomusic.android.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.lenomusic.android.data.AppSettings
+import com.lenomusic.android.playback.AudioOutputMode
+import com.lenomusic.android.playback.AudioPathSnapshot
+import com.lenomusic.android.ui.theme.LenoRadii
+import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.engine.model.DownloadFolderMode
+import com.lenomusic.engine.model.LyricMode
+import com.lenomusic.engine.model.NameOrder
+import com.lenomusic.engine.model.SourceId
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    audioPath: AudioPathSnapshot,
+    downloadsDirPath: String,
+    onBack: () -> Unit,
+    onToggleSource: (SourceId) -> Unit,
+    onSetLimit: (Int) -> Unit,
+    onSetWorkers: (Int) -> Unit,
+    onSetDownloadLyric: (Boolean) -> Unit,
+    onSetLyricMode: (LyricMode) -> Unit,
+    onSetSaveCover: (Boolean) -> Unit,
+    onSetEmbedTags: (Boolean) -> Unit,
+    onSetNameOrder: (NameOrder) -> Unit,
+    onSetFolderMode: (DownloadFolderMode) -> Unit,
+    onSetKeepStreamCache: (Boolean) -> Unit,
+    onSetUsbDirectBypass: (Boolean) -> Unit,
+    onSetFixedDigitalVolume: (Boolean) -> Unit,
+    onSetRememberDeviceVolume: (Boolean) -> Unit,
+    onSetCurrentDeviceVolume: (Int) -> Unit,
+    onSetSavedDeviceVolume: (String, Int) -> Unit,
+    onRefreshUsbStatus: () -> Unit,
+    onClearStreamCache: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LenoTheme.colors
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.surfaceCanvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = colors.textPrimary)
+            }
+            Text(
+                text = "设置",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.textPrimary
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Section 0: Hi-Res USB DAC & SRC Bypass (tailored for iBasso Jr. Macaron & UAC 2.0 dongles)
+            item {
+                SettingsGroup(title = "USB 小尾巴与高解析直通（Hi-Res）") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (audioPath.usbConnected) {
+                            colors.signalSuccess.copy(alpha = 0.12f)
+                        } else {
+                            colors.chipContainer
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Usb,
+                                    contentDescription = null,
+                                    tint = if (audioPath.usbConnected) colors.signalSuccess else colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (audioPath.usbConnected) {
+                                            "已连接：${audioPath.usbDeviceName}"
+                                        } else {
+                                            "未检测到 USB 小尾巴"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = audioPath.outputMode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (audioPath.outputMode == AudioOutputMode.BIT_PERFECT_USB) {
+                                            colors.signalSuccess
+                                        } else {
+                                            colors.accentText
+                                        }
+                                    )
+                                }
+                                IconButton(onClick = onRefreshUsbStatus, modifier = Modifier.size(40.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = "重新检测 USB 小尾巴",
+                                        tint = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = audioPath.diagnosticMessage,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            if (audioPath.usbSupportedSampleRates.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                val ratesText = audioPath.usbSupportedSampleRates.joinToString(" / ") {
+                                    AudioPathSnapshot.formatKhz(it)
+                                }
+                                Text(
+                                    text = "硬件上报采样率：$ratesText",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    SwitchRow(
+                        title = "绕过 Android 原生 SRC（USB 直通）",
+                        subtitle = "Android 14+ 自动协商 Bit-Perfect 原生采样率混音器 + ExoPlayer 32-bit 零重采样直出至小尾巴",
+                        checked = settings.usbDirectBypass,
+                        onCheckedChange = onSetUsbDirectBypass
+                    )
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "固定 100% 数字满幅输出",
+                        subtitle = "适配艾巴索马卡龙等自带 100 级硬件音量的小尾巴，避免软件衰减损失位深（请通过小尾巴实体键调音量）",
+                        checked = settings.fixedDigitalVolume,
+                        onCheckedChange = onSetFixedDigitalVolume
+                    )
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "分设备音量记忆（插拔小尾巴自动恢复）",
+                        subtitle = "按设备名独立记住马卡龙 / 蓝牙 / 扬声器音量；首次接入陌生小尾巴自动限制至 25% 防炸耳",
+                        checked = settings.rememberDeviceVolume,
+                        onCheckedChange = onSetRememberDeviceVolume
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "当前设备音量（${audioPath.activeRouteLabel}）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${audioPath.currentVolumePercent}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accentText
+                        )
+                    }
+                    Slider(
+                        value = audioPath.currentVolumePercent.toFloat(),
+                        onValueChange = { onSetCurrentDeviceVolume(it.roundToInt()) },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(thumbColor = colors.accentFill, activeTrackColor = colors.accentFill)
+                    )
+
+                    if (settings.deviceVolumes.isNotEmpty()) {
+                        HorizontalDivider(color = colors.hairline)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "已记忆的设备音量（可直接拖动预设）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        settings.deviceVolumes.entries.forEach { (key, pct) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = AudioPathSnapshot.routeDisplayName(key),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.accentText
+                                )
+                            }
+                            Slider(
+                                value = pct.toFloat(),
+                                onValueChange = { onSetSavedDeviceVolume(key, it.roundToInt()) },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(thumbColor = colors.accentText, activeTrackColor = colors.accentText)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 1: Search Sources & Limit
+            item {
+                SettingsGroup(title = "多源搜索") {
+                    Text(
+                        text = "默认启用音源（勾选即参与并发搜索）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SourceId.entries.forEach { src ->
+                            val selected = src in settings.enabledSources
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onToggleSource(src) },
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(src.displayName) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = colors.hairline)
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("每源返回条数", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                        Text("${settings.limitPerSource} 首", style = MaterialTheme.typography.labelMedium, color = colors.accentText)
+                    }
+                    Slider(
+                        value = settings.limitPerSource.toFloat(),
+                        onValueChange = { onSetLimit(it.roundToInt()) },
+                        valueRange = 5f..50f,
+                        steps = 8,
+                        colors = SliderDefaults.colors(thumbColor = colors.accentFill, activeTrackColor = colors.accentFill)
+                    )
+                }
+            }
+
+            // Section 2: Download Engine & Tagging
+            item {
+                SettingsGroup(title = "下载与元数据") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("并行下载通道数", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                        Text("${settings.downloadWorkers} 路", style = MaterialTheme.typography.labelMedium, color = colors.accentText)
+                    }
+                    Slider(
+                        value = settings.downloadWorkers.toFloat(),
+                        onValueChange = { onSetWorkers(it.roundToInt()) },
+                        valueRange = 1f..16f,
+                        steps = 14,
+                        colors = SliderDefaults.colors(thumbColor = colors.accentFill, activeTrackColor = colors.accentFill)
+                    )
+
+                    HorizontalDivider(color = colors.hairline)
+                    Spacer(Modifier.height(12.dp))
+
+                    Text("本地文件命名顺序", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        NameOrder.entries.forEachIndexed { idx, order ->
+                            SegmentedButton(
+                                selected = settings.nameOrder == order,
+                                onClick = { onSetNameOrder(order) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, NameOrder.entries.size),
+                                label = { Text(order.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+                    Spacer(Modifier.height(12.dp))
+
+                    Text("分类整理下载归档目录", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(settings.folderMode.example, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DownloadFolderMode.entries.forEach { mode ->
+                            val selected = settings.folderMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetFolderMode(mode) },
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "同时下载歌词（.lrc + 逐字 .lrcx）",
+                        subtitle = "保留兼容其他播放器的纯净 .lrc，并保存逐字时间旁车",
+                        checked = settings.downloadLyricByDefault,
+                        onCheckedChange = onSetDownloadLyric
+                    )
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "保存同名专辑封面（.jpg）",
+                        subtitle = "下载完成后在同目录额外保存 500px 封面图片",
+                        checked = settings.saveCoverFile,
+                        onCheckedChange = onSetSaveCover
+                    )
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "内嵌封面与歌词到音频标签",
+                        subtitle = "自动写入 MP3 ID3v2.3 / FLAC PICTURE 与歌词元数据",
+                        checked = settings.embedTags,
+                        onCheckedChange = onSetEmbedTags
+                    )
+                }
+            }
+
+            // Section 3: Playback & Lyrics
+            item {
+                SettingsGroup(title = "播放与歌词") {
+                    Text("默认歌词显示模式", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        LyricMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = settings.lyricMode == mode,
+                                onClick = { onSetLyricMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, LyricMode.entries.size),
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+
+                    SwitchRow(
+                        title = "边下边播自动保留到已下载曲库",
+                        subtitle = "关闭时仅作临时试听缓存，不占用本地曲库空间；开启后试听即自动落盘",
+                        checked = settings.keepStreamCacheAsDownload,
+                        onCheckedChange = onSetKeepStreamCache
+                    )
+                }
+            }
+
+            // Section 4: Storage & About
+            item {
+                SettingsGroup(title = "存储与外观") {
+                    Text("下载落盘目录", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(downloadsDirPath, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onClearStreamCache,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Text("清理临时试听缓存")
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "MeowMusic（喵喵音乐）外观与字号自动跟随 Android 系统设置（深浅色模式、系统字体缩放与减弱动画）。本应用仅用于个人学习试听与本地曲库管理，不内置任何版权音频。",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+                Spacer(Modifier.height(32.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    val colors = LenoTheme.colors
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.textSecondary,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(LenoRadii.card),
+            color = colors.surfaceCard,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = LenoTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+            Spacer(Modifier.height(2.dp))
+            Text(text = subtitle, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = colors.surfaceCard, checkedTrackColor = colors.signalSuccess)
+        )
+    }
+}
