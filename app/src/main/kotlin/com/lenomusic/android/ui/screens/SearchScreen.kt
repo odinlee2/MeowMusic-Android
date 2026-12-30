@@ -75,8 +75,7 @@ import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.components.SongRowItem
 import com.lenomusic.android.ui.state.SearchUiState
 import com.lenomusic.android.ui.state.SearchViewMode
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.ProbeState
@@ -147,14 +146,21 @@ fun SearchScreen(
     val groupedArtists = remember(visibleTracks) { TrackClassifier.groupByArtist(visibleTracks) }
     var expandedGroupKey by remember(snap.keyword) { mutableStateOf<String?>(null) }
 
-    Box(modifier = modifier.fillMaxSize().background(colors.surfaceCanvas)) {
+    Box(modifier = modifier.fillMaxSize().musicCanvas(colors)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = bottomContentPadding
         ) {
             // Header with multi-select toggle
             item {
-                Row(
+                if (colors.isClassic) ClassicBar("搜索",
+                    leading = { ClassicKey("导入歌单", onOpenPlaylistImport, Icons.AutoMirrored.Rounded.PlaylistAdd) },
+                    trailing = {
+                        if (visibleTracks.isNotEmpty() && viewMode == SearchViewMode.TRACKS) {
+                            ClassicKey(if (searchState.multiSelectMode) "完成" else "多选", { onToggleMultiSelect(null) })
+                        }
+                    }
+                ) else Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
@@ -215,7 +221,7 @@ fun SearchScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(if (colors.isClassic) 28.dp else 14.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
                         onSearch = {

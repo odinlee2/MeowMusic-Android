@@ -30,6 +30,8 @@ import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
+enum class UsbRouteChange { READY, FALLBACK, DETACHED }
+
 enum class UsbExclusivePhase {
     NO_DEVICE,
     NEEDS_PERMISSION,
@@ -111,7 +113,23 @@ class UsbExclusiveDacController(private val context: Context) {
     private var activeRateHz: Int = 0
     private var streamingActive: Boolean = false
 
-    var onExclusiveAvailabilityChanged: ((ready: Boolean) -> Unit)? = null
+    var onExclusiveAvailabilityChanged: ((UsbRouteChange) -> Unit)? = null
+
+    private fun notifyRouteChanged() {
+        onExclusiveAvailabilityChanged?.invoke(
+            if (isReadyForStreaming()) UsbRouteChange.READY else UsbRouteChange.FALLBACK
+        )
+    }
+
+    // The USB broadcast and AudioDeviceCallback can report the same removal.
+    private fun detachClaimedDevice(deviceId: Int? = null) {
+        synchronized(lock) {
+            val active = currentUsbDevice ?: return
+            if (deviceId != null && active.deviceId != deviceId) return
+            releaseExclusiveLocked(reattachKernel = false)
+        }
+        onExclusiveAvailabilityChanged?.invoke(UsbRouteChange.DETACHED)
+    }
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -122,7 +140,7 @@ class UsbExclusiveDacController(private val context: Context) {
                     Log.i(TAG, "USB permission result: granted=$granted dev=${dev?.productName}")
                     if (granted && dev != null && exclusiveEnabled) {
                         openAndClaimLocked(dev)
-                        onExclusiveAvailabilityChanged?.invoke(isReadyForStreaming())
+                        notifyRouteChanged()
                     } else {
                         refreshDeviceState(false)
                     }
@@ -130,13 +148,7 @@ class UsbExclusiveDacController(private val context: Context) {
 
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     val dev = extractUsbDevice(intent)
-                    val matchesCurrent = synchronized(lock) {
-                        dev == null || currentUsbDevice?.deviceId == dev.deviceId
-                    }
-                    if (matchesCurrent) {
-                        releaseExclusive(reattachKernel = false)
-                        onExclusiveAvailabilityChanged?.invoke(false)
-                    }
+                    detachClaimedDevice(dev?.deviceId)
                     refreshDeviceState(false)
                 }
 
@@ -166,14 +178,14 @@ class UsbExclusiveDacController(private val context: Context) {
         if (!exclusiveBypass && prevExclusive) {
             releaseExclusive(reattachKernel = true)
             refreshDeviceState(false)
-            onExclusiveAvailabilityChanged?.invoke(false)
+            onExclusiveAvailabilityChanged?.invoke(UsbRouteChange.FALLBACK)
             return
         }
         if (exclusiveBypass && !prevExclusive) {
             val dev = findUsbAudioDevice()
             if (dev != null && usbManager.hasPermission(dev)) {
                 openAndClaimLocked(dev)
-                onExclusiveAvailabilityChanged?.invoke(isReadyForStreaming())
+                notifyRouteChanged()
                 return
             }
             refreshDeviceState(false)
@@ -298,7 +310,7 @@ class UsbExclusiveDacController(private val context: Context) {
         if (usbManager.hasPermission(dev)) {
             if (exclusiveEnabled) {
                 openAndClaimLocked(dev)
-                onExclusiveAvailabilityChanged?.invoke(isReadyForStreaming())
+                notifyRouteChanged()
             }
             return true
         }
@@ -313,11 +325,7 @@ class UsbExclusiveDacController(private val context: Context) {
     fun refreshDeviceState(autoRequestPermission: Boolean = false) {
         val dev = findUsbAudioDevice()
         if (dev == null) {
-            synchronized(lock) {
-                if (connection != null) {
-                    releaseExclusiveLocked(reattachKernel = false)
-                }
-            }
+            detachClaimedDevice()
             _state.value = UsbExclusiveState(
                 phase = UsbExclusivePhase.NO_DEVICE,
                 statusDetail = "未检测到 USB Audio 小尾巴，插入后点击「申请 USB 独占权限」即可启用真·绕过 SRC"
@@ -362,7 +370,7 @@ class UsbExclusiveDacController(private val context: Context) {
         }
         if (!alreadyClaimed) {
             openAndClaimLocked(dev)
-            onExclusiveAvailabilityChanged?.invoke(isReadyForStreaming())
+            notifyRouteChanged()
         }
     }
 

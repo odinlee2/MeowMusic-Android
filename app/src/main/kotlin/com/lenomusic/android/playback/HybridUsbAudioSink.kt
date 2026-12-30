@@ -1,6 +1,7 @@
 package com.lenomusic.android.playback
 
 import android.media.AudioDeviceInfo
+import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -241,11 +242,11 @@ class HybridUsbAudioSink(
     }
 
     override fun setOffloadMode(offloadMode: Int) {
-        fallbackSink.setOffloadMode(offloadMode)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) fallbackSink.setOffloadMode(offloadMode)
     }
 
     override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) {
-        fallbackSink.setOffloadDelayPadding(delayInFrames, paddingInFrames)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) fallbackSink.setOffloadDelayPadding(delayInFrames, paddingInFrames)
     }
 
     override fun setVolume(volume: Float) {

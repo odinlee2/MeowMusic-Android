@@ -3,6 +3,10 @@ package com.lenomusic.engine.tag
 import com.lenomusic.engine.model.FormatUtils
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -54,7 +58,7 @@ object AudioTagWriter {
         return runCatching {
             val ext = file.extension.lowercase()
             when (ext) {
-                "mp3" -> writeMp3Id3v23(file, payload)
+                "mp3" -> writeMp3Id3v2(file, payload)
                 "flac" -> writeFlacMetadata(file, payload)
                 else -> false
             }
@@ -72,39 +76,65 @@ object AudioTagWriter {
         }.getOrDefault(ReadAudioTag())
     }
 
-    private fun writeMp3Id3v23(file: File, payload: AudioTagPayload): Boolean {
-        val original = file.readBytes()
-        val existing = parseMp3TagBytes(original)
-        var audioStart = 0
-        if (original.size >= 10 &&
-            original[0] == 'I'.code.toByte() &&
-            original[1] == 'D'.code.toByte() &&
-            original[2] == '3'.code.toByte()
-        ) {
-            val tagSize = decodeSyncSafe(original, 6)
-            val totalHeader = 10 + tagSize
-            if (totalHeader in 10..original.size) {
-                audioStart = totalHeader
+    // Keep only metadata in memory. Never delete the original before publishing its replacement.
+    private fun replaceMetadata(file: File, audioStart: Int, write: (OutputStream) -> Unit): Boolean {
+        val tmp = File.createTempFile(".tag-", ".tmp", file.absoluteFile.parentFile)
+        try {
+            tmp.outputStream().buffered().use { out ->
+                write(out)
+                file.inputStream().use { input ->
+                    input.channel.position(audioStart.toLong())
+                    input.copyTo(out, 64 * 1024)
+                }
             }
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return true
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun mp3Header(file: File): ByteArray = RandomAccessFile(file, "r").use { input ->
+        if (input.length() < 3 || input.read() != 73 || input.read() != 68 || input.read() != 51) {
+            return@use ByteArray(0)
+        }
+        input.seek(6)
+        val length = 10 + decodeSyncSafe(ByteArray(4).also { input.readFully(it) }, 0)
+        require(length <= input.length() && length <= MAX_METADATA_BYTES)
+        input.seek(0)
+        ByteArray(length).also { input.readFully(it) }
+    }
+
+    private fun writeMp3Id3v2(file: File, payload: AudioTagPayload): Boolean {
+        val original = mp3Header(file)
+        val version = original.getOrNull(3)?.toInt() ?: 3
+        // Leave unsupported tag formats (e.g. unsynchronised or extended headers) intact.
+        if (version !in 3..4 || (original.isNotEmpty() && original[5].toInt() != 0)) return false
+        val replacements = mutableMapOf<String, ByteArray>()
+        if (payload.title.isNotBlank()) replacements["TIT2"] = buildId3TextFrame("TIT2", payload.title)
+        if (payload.artist.isNotBlank()) replacements["TPE1"] = buildId3TextFrame("TPE1", payload.artist)
+        if (payload.album.isNotBlank()) replacements["TALB"] = buildId3TextFrame("TALB", payload.album)
+        if (payload.lyrics.isNotBlank()) replacements["USLT"] = buildId3UsltFrame(payload.lyrics)
+        val cover = payload.coverBytes
+        if (cover != null && cover.size <= FormatUtils.MAX_EMBED_COVER_BYTES) {
+            detectImageMime(cover)?.let { replacements["APIC"] = buildId3ApicFrame(it, cover) }
         }
 
-        val finalTitle = payload.title.ifBlank { existing.title }
-        val finalArtist = payload.artist.ifBlank { existing.artist }
-        val finalAlbum = payload.album.ifBlank { existing.album }
-        val finalLyrics = payload.lyrics.ifBlank { existing.lyrics }
-
+        // Copy untouched frames verbatim, including existing artwork, track numbers and replay gain.
         val frames = ByteArrayOutputStream()
-        if (finalTitle.isNotBlank()) frames.write(buildId3TextFrame("TIT2", finalTitle))
-        if (finalArtist.isNotBlank()) frames.write(buildId3TextFrame("TPE1", finalArtist))
-        if (finalAlbum.isNotBlank()) frames.write(buildId3TextFrame("TALB", finalAlbum))
-        if (finalLyrics.isNotBlank()) frames.write(buildId3UsltFrame(finalLyrics))
-
-        val cover = payload.coverBytes
-        if (cover != null && cover.isNotEmpty() && cover.size <= FormatUtils.MAX_EMBED_COVER_BYTES) {
-            val mime = detectImageMime(cover)
-            if (mime != null) {
-                frames.write(buildId3ApicFrame(mime, cover))
-            }
+        var pos = 10
+        while (pos < original.size && original[pos] != 0.toByte()) {
+            if (original.size - pos < 10) return false
+            val id = String(original, pos, 4, Charsets.ISO_8859_1)
+            val size = if (version == 4) decodeSyncSafe(original, pos + 4)
+                else ByteBuffer.wrap(original, pos + 4, 4).int
+            if (size !in 1..(original.size - pos - 10)) return false
+            if (id !in replacements) frames.write(original, pos, size + 10)
+            pos += size + 10
+        }
+        for (frame in replacements.values) {
+            if (version == 4) encodeSyncSafe(frame.size - 10, frame, 4)
+            frames.write(frame)
         }
 
         val body = frames.toByteArray()
@@ -112,21 +142,15 @@ object AudioTagWriter {
         header[0] = 'I'.code.toByte()
         header[1] = 'D'.code.toByte()
         header[2] = '3'.code.toByte()
-        header[3] = 3 // ID3v2.3
+        header[3] = version.toByte()
         header[4] = 0
         header[5] = 0
         encodeSyncSafe(body.size, header, 6)
 
-        val tmp = File(file.parentFile, "${file.name}.tagtmp")
-        tmp.outputStream().buffered().use { out ->
+        return replaceMetadata(file, original.size) { out ->
             out.write(header)
             out.write(body)
-            out.write(original, audioStart, original.size - audioStart)
         }
-        if (file.delete() && tmp.renameTo(file)) return true
-        file.writeBytes(tmp.readBytes())
-        tmp.delete()
-        return true
     }
 
     private fun buildId3TextFrame(id: String, text: String): ByteArray {
@@ -171,7 +195,7 @@ object AudioTagWriter {
         return buf.array()
     }
 
-    private fun readMp3Id3v2(file: File): ReadAudioTag = parseMp3TagBytes(file.readBytes())
+    private fun readMp3Id3v2(file: File): ReadAudioTag = parseMp3TagBytes(mp3Header(file))
 
     private fun parseMp3TagBytes(raw: ByteArray): ReadAudioTag {
         if (raw.size < 10 ||
@@ -303,15 +327,25 @@ object AudioTagWriter {
         out[offset + 3] = (value and 0x7F).toByte()
     }
 
-    private fun writeFlacMetadata(file: File, payload: AudioTagPayload): Boolean {
-        val raw = file.readBytes()
-        if (raw.size < 4 ||
-            raw[0] != 'f'.code.toByte() ||
-            raw[1] != 'L'.code.toByte() ||
-            raw[2] != 'a'.code.toByte() ||
-            raw[3] != 'C'.code.toByte()
-        ) return false
+    private const val MAX_METADATA_BYTES = 32 * 1024 * 1024
 
+    private fun flacHeader(file: File): ByteArray = RandomAccessFile(file, "r").use { input ->
+        require(input.readInt() == 0x664c6143) // fLaC
+        var last: Boolean
+        do {
+            val header = input.readInt()
+            last = header < 0
+            val end = input.filePointer + (header and 0xFFFFFF)
+            require(end <= input.length() && end <= MAX_METADATA_BYTES)
+            input.seek(end)
+        } while (!last)
+        val size = input.filePointer.toInt()
+        input.seek(0)
+        ByteArray(size).also { input.readFully(it) }
+    }
+
+    private fun writeFlacMetadata(file: File, payload: AudioTagPayload): Boolean {
+        val raw = flacHeader(file)
         val cover = payload.coverBytes
         val validCoverMime = if (cover != null && cover.isNotEmpty() && cover.size <= FormatUtils.MAX_EMBED_COVER_BYTES) {
             detectImageMime(cover)
@@ -351,10 +385,10 @@ object AudioTagWriter {
             keptBlocks += 6 to buildFlacPictureBlock(validCoverMime, cover)
         }
 
-        val tmp = File(file.parentFile, "${file.name}.tagtmp")
-        tmp.outputStream().buffered().use { out ->
+        return replaceMetadata(file, audioOffset) { out ->
             out.write("fLaC".toByteArray(Charsets.ISO_8859_1))
             keptBlocks.forEachIndexed { idx, (type, data) ->
+                require(data.size <= 0xFFFFFF)
                 val lastFlag = if (idx == keptBlocks.lastIndex) 0x80 else 0x00
                 out.write(lastFlag or (type and 0x7F))
                 out.write((data.size ushr 16) and 0xFF)
@@ -362,23 +396,11 @@ object AudioTagWriter {
                 out.write(data.size and 0xFF)
                 out.write(data)
             }
-            out.write(raw, audioOffset, raw.size - audioOffset)
         }
-        if (file.delete() && tmp.renameTo(file)) return true
-        file.writeBytes(tmp.readBytes())
-        tmp.delete()
-        return true
     }
 
     private fun readFlacMetadata(file: File): ReadAudioTag {
-        val raw = file.readBytes()
-        if (raw.size < 4 ||
-            raw[0] != 'f'.code.toByte() ||
-            raw[1] != 'L'.code.toByte() ||
-            raw[2] != 'a'.code.toByte() ||
-            raw[3] != 'C'.code.toByte()
-        ) return ReadAudioTag()
-
+        val raw = flacHeader(file)
         var title = ""
         var artist = ""
         var album = ""

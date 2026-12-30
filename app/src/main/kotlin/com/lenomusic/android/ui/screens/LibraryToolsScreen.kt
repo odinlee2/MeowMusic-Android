@@ -47,8 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.state.LibraryToolsUiState
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.library.HealthSeverity
 import com.lenomusic.engine.library.LibraryAudioItem
 import com.lenomusic.engine.model.FormatUtils
@@ -82,11 +81,13 @@ fun LibraryToolsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceCanvas)
+            .musicCanvas(colors)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        Row(
+        if (colors.isClassic) ClassicBar("曲库体检与维护", onBack, trailing = {
+            ClassicKey("重新扫描", onRescan, Icons.Rounded.Refresh, !state.scanning)
+        }) else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),

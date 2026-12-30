@@ -35,10 +35,11 @@ data class LenoExtendedColors(
     val signalDanger: Color,
     val hairline: Color,
     val chipContainer: Color,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val isClassic: Boolean = false
 )
 
-private val LightExtendedColors = LenoExtendedColors(
+internal val LightExtendedColors = LenoExtendedColors(
     surfaceCanvas = Color(0xFFF6F6F8),
     surfaceCard = Color(0xFFFFFFFF),
     surfaceElevated = Color(0xFFFDFDFE),
@@ -55,7 +56,7 @@ private val LightExtendedColors = LenoExtendedColors(
     isDark = false
 )
 
-private val DarkExtendedColors = LenoExtendedColors(
+internal val DarkExtendedColors = LenoExtendedColors(
     surfaceCanvas = Color(0xFF0B0B0D),
     surfaceCard = Color(0xFF18181B),
     surfaceElevated = Color(0xFF222226),
@@ -70,6 +71,20 @@ private val DarkExtendedColors = LenoExtendedColors(
     hairline = Color(0x1FFFFFFF),
     chipContainer = Color(0xFF25252A),
     isDark = true
+)
+
+internal val ClassicColors = LightExtendedColors.copy(
+    surfaceCanvas = Color(0xFFCFD5DF),
+    surfaceElevated = Color(0xFFE8ECF1),
+    glassFill = Color(0xFFE0E5EB),
+    glassBorder = Color(0xFF8894A1),
+    textPrimary = Color(0xFF19232F),
+    textSecondary = Color(0xFF40536B),
+    accentText = Color(0xFF154F90),
+    accentFill = Color(0xFF155DA6),
+    chipContainer = Color(0xFFE1E7EE),
+    hairline = Color(0xFFB4BCCA),
+    isClassic = true
 )
 
 val LocalLenoColors = staticCompositionLocalOf { LightExtendedColors }
@@ -146,10 +161,15 @@ private val LenoTypography = Typography(
 @Composable
 fun LenoMusicTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    classic: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val ext = if (darkTheme) DarkExtendedColors else LightExtendedColors
-    val m3Scheme = if (darkTheme) {
+    val ext = when {
+        classic -> ClassicColors
+        darkTheme -> DarkExtendedColors
+        else -> LightExtendedColors
+    }
+    val m3Scheme = if (ext.isDark) {
         darkColorScheme(
             primary = ext.accentFill,
             onPrimary = Color.White,
@@ -179,9 +199,15 @@ fun LenoMusicTheme(
         )
     }
 
+    val scheme = if (classic) m3Scheme.copy(
+        primaryContainer = Color(0xFFD1E4F8),
+        secondaryContainer = Color(0xFFCBDEEF),
+        onSecondaryContainer = Color(0xFF123B6B),
+        surfaceContainer = Color(0xFFF4F6F9)
+    ) else m3Scheme
     CompositionLocalProvider(LocalLenoColors provides ext) {
         MaterialTheme(
-            colorScheme = m3Scheme,
+            colorScheme = scheme,
             typography = LenoTypography,
             content = content
         )

@@ -22,10 +22,10 @@ class HistoryDedupeIndex internal constructor(
     internal val byKey: HashSet<String>,
     internal val byAny: HashSet<String>,
     internal val byTitle: HashSet<String>,
-    internal val fuzzyTitles: List<String>,
-    internal val fuzzyArtists: List<String>,
-    internal val fuzzyTags: List<String>,
-    internal val fuzzyBigrams: Map<String, List<Int>>
+    internal val fuzzyTitles: MutableList<String>,
+    internal val fuzzyArtists: MutableList<String>,
+    internal val fuzzyTags: MutableList<String>,
+    internal val fuzzyBigrams: MutableMap<String, MutableList<Int>>
 )
 
 /**
@@ -48,36 +48,39 @@ object DownloadDeduper {
         records: List<CompletedTrackRecord>,
         verifyFileExists: Boolean = true
     ): HistoryDedupeIndex {
-        val byId = HashSet<String>()
-        val byKey = HashSet<String>()
-        val byAny = HashSet<String>()
-        val byTitle = HashSet<String>()
-        val fTitle = mutableListOf<String>()
-        val fArtist = mutableListOf<String>()
-        val fTags = mutableListOf<String>()
-        val fBig = HashMap<String, MutableList<Int>>()
-
+        val index = HistoryDedupeIndex(
+            hashSetOf(), hashSetOf(), hashSetOf(), hashSetOf(),
+            mutableListOf(), mutableListOf(), mutableListOf(), hashMapOf()
+        )
         for (rec in records) {
             if (verifyFileExists) {
                 if (rec.filePath.isBlank()) continue
                 val exists = runCatching { File(rec.filePath).exists() }.getOrDefault(false)
                 if (!exists) continue
             }
+            addRecord(index, rec)
+        }
+        return index
+    }
+
+    /** Add a just-accepted task to this enqueue operation's private snapshot. */
+    fun addRecord(index: HistoryDedupeIndex, rec: CompletedTrackRecord) {
+        with(index) {
             if (rec.sourceId.isNotBlank() && rec.songId.isNotBlank()) {
                 byId += "${rec.sourceId.lowercase()}|${rec.songId}"
             }
             val core = TrackMatchScorer.coreTitle(rec.title)
-            if (core.isEmpty()) continue
+            if (core.isEmpty()) return
             val tKey = TrackMatchScorer.versionTagsKey(rec.title)
             val base = "$core|$tKey"
             byTitle += base
 
-            val fid = fTitle.size
-            fTitle += rec.title
-            fArtist += rec.artist
-            fTags += tKey
+            val fid = fuzzyTitles.size
+            fuzzyTitles += rec.title
+            fuzzyArtists += rec.artist
+            fuzzyTags += tKey
             for (bg in TrackMatchScorer.bigrams(core)) {
-                fBig.getOrPut(bg) { mutableListOf() }.add(fid)
+                fuzzyBigrams.getOrPut(bg) { mutableListOf() }.add(fid)
             }
 
             val toks = TrackMatchScorer.artistTokens(rec.artist)
@@ -89,17 +92,6 @@ object DownloadDeduper {
                 }
             }
         }
-
-        return HistoryDedupeIndex(
-            byId = byId,
-            byKey = byKey,
-            byAny = byAny,
-            byTitle = byTitle,
-            fuzzyTitles = fTitle,
-            fuzzyArtists = fArtist,
-            fuzzyTags = fTags,
-            fuzzyBigrams = fBig
-        )
     }
 
     fun checkHit(

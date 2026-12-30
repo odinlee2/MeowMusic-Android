@@ -1,5 +1,13 @@
 package com.lenomusic.android.ui.screens
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,23 +31,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,15 +64,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.state.DiscoverUiState
 import com.lenomusic.android.ui.state.LocalSmartMix
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.discovery.DiscoverPlaylistCard
 import com.lenomusic.engine.discovery.DiscoveryEngine
 import com.lenomusic.engine.discovery.RadioTrackItem
@@ -102,6 +109,11 @@ fun DiscoverScreen(
         onEnsureInitialLoad()
     }
 
+    val colors = LenoTheme.colors
+    val homeScroll = rememberLazyListState()
+    var showAllRadio by rememberSaveable { mutableStateOf(false) }
+    val recommendedScroll = rememberLazyListState()
+    val categoryScroll = rememberLazyListState()
     val openedPlaylist = state.openedPlaylist
     if (openedPlaylist != null) {
         DiscoverPlaylistDetailView(
@@ -120,296 +132,134 @@ fun DiscoverScreen(
         return
     }
 
-    val colors = LenoTheme.colors
-    var showAllRadio by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.surfaceCanvas),
-        contentPadding = bottomContentPadding
-    ) {
-        // Large Header
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "发现",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
+    val queue = remember(state.radioTracks) { state.radioTracks.map { it.track } }
+    BoxWithConstraints(modifier.fillMaxSize().musicCanvas(colors)) {
+        val columns = ((maxWidth - 24.dp) / 164.dp).toInt().coerceIn(2, 5)
+        val cardWidth = ((maxWidth - 40.dp) / 2).coerceIn(138.dp, 206.dp)
+        val rows = remember(state.categoryPlaylists, columns) { state.categoryPlaylists.chunked(columns) }
+        LazyColumn(
+            state = homeScroll,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = bottomContentPadding
+        ) {
+            item("header") {
+                if (colors.isClassic) ClassicBar("发现", trailing = {
+                    ClassicKey("刷新推荐", onRefreshAll, Icons.Rounded.Refresh)
+                }) else Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("发现", style = MaterialTheme.typography.displaySmall, color = colors.textPrimary,
+                        modifier = Modifier.weight(1f))
+                    IconButton(onClick = onRefreshAll) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新推荐", tint = colors.textSecondary)
+                    }
+                }
+            }
+            item("radio") {
+                RadioHero(
+                    summary = tasteSummary,
+                    loading = state.loadingRadio,
+                    hasQueue = queue.isNotEmpty(),
+                    onPlay = { if (queue.isEmpty()) onRefreshRadio() else onPlayRadioList(queue, 0) },
+                    onRefresh = { showAllRadio = false; onRefreshRadio() }
                 )
-                IconButton(onClick = onRefreshAll, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新推荐", tint = colors.textSecondary)
+            }
+            if (queue.isNotEmpty()) {
+                val visible = if (showAllRadio) state.radioTracks else state.radioTracks.take(2)
+                item("radio-gap") { Spacer(Modifier.height(10.dp)) }
+                itemsIndexed(visible, key = { index, _ -> "radio-$index" }) { idx, item ->
+                    RadioTrackRow(
+                        item = item,
+                        showReason = showAllRadio,
+                        first = idx == 0,
+                        last = idx == visible.lastIndex,
+                        isPlayingCurrent = currentPlayingKey == item.track.uniqueKey,
+                        onPlay = { onPlayRadioList(queue, idx) },
+                        onDownload = { onDownloadTrack(item.track) }
+                    )
+                }
+                if (queue.size > 2) {
+                    item("expand") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(onClick = { showAllRadio = !showAllRadio }) {
+                                Text(if (showAllRadio) "收起" else "全部 ${queue.size} 首", color = colors.accentText)
+                                Icon(if (showAllRadio) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null, tint = colors.accentText, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        // 1. Personal Radio FM Hero Card
-        item {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surfaceCard
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        colors.accentFill.copy(alpha = 0.18f),
-                                        colors.accentText.copy(alpha = 0.06f)
-                                    )
-                                )
-                            )
-                            .padding(16.dp)
+            if (state.forYouPlaylists.isNotEmpty() || state.loadingForYou) {
+                item("personalized") {
+                    SectionHeader("为你推荐", state.loadingForYou)
+                    LazyRow(
+                        state = recommendedScroll,
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Radio,
-                                    contentDescription = null,
-                                    tint = colors.accentText,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "私人漫游 FM",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (state.loadingRadio) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.accentText
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = tasteSummary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = {
-                                        if (state.radioTracks.isNotEmpty()) {
-                                            onPlayRadioList(state.radioTracks.map { it.track }, 0)
-                                        } else {
-                                            onRefreshRadio()
-                                        }
-                                    },
-                                    enabled = !state.loadingRadio,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.accentFill,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier.height(42.dp)
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (state.radioTracks.isNotEmpty()) "开始漫游 (${state.radioTracks.size})" else "生成漫游电台")
-                                }
-                                OutlinedButton(
-                                    onClick = onRefreshRadio,
-                                    enabled = !state.loadingRadio,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.height(42.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.accentText)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("换一批", color = colors.accentText)
-                                }
-                            }
-                        }
-                    }
-
-                    if (state.loadingRadio && state.radioTracks.isEmpty()) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = colors.accentText,
-                            trackColor = colors.hairline
-                        )
-                        Text(
-                            text = "正在根据你的本地曲库与收藏匹配相似无损歌曲…",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    } else if (state.radioTracks.isNotEmpty()) {
-                        val visibleRadio = if (showAllRadio) state.radioTracks else state.radioTracks.take(5)
-                        val fullQueue = state.radioTracks.map { it.track }
-                        HorizontalDivider(color = colors.hairline)
-                        visibleRadio.forEachIndexed { idx, item ->
-                            RadioTrackRow(
-                                item = item,
-                                isPlayingCurrent = currentPlayingKey == item.track.uniqueKey,
-                                onPlay = { onPlayRadioList(fullQueue, idx) },
-                                onDownload = { onDownloadTrack(item.track) }
-                            )
-                            if (idx < visibleRadio.lastIndex) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 70.dp), color = colors.hairline)
-                            }
-                        }
-                        if (state.radioTracks.size > 5) {
-                            HorizontalDivider(color = colors.hairline)
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                TextButton(onClick = { showAllRadio = !showAllRadio }) {
-                                    Text(
-                                        text = if (showAllRadio) "收起漫游列表" else "展开全部 ${state.radioTracks.size} 首漫游推荐",
-                                        color = colors.accentText
-                                    )
-                                }
-                            }
+                        items(state.forYouPlaylists, key = { it.id }) { card ->
+                            PlaylistSquareCard(card, { onOpenPlaylist(card) }, Modifier.width(cardWidth))
                         }
                     }
                 }
             }
-        }
 
-        // 2. Local Smart Mixes (Instant Offline Personalization)
-        if (localSmartMixes.isNotEmpty()) {
-            item {
-                SectionHeader(title = "本地智能合集", subtitle = "纯离线画像 · 零流量即点即播")
+            if (localSmartMixes.isNotEmpty()) {
+                item("mixes") {
+                    SectionHeader("本地精选")
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(localSmartMixes, key = { it.id }) { mix ->
+                            SmartMixCard(mix) { onPlaySmartMix(mix) }
+                        }
+                    }
+                }
+            }
+
+            item("genres") {
+                SectionHeader("探索曲风", state.loadingCategory)
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    state = categoryScroll,
+                    contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(localSmartMixes, key = { it.id }) { mix ->
+                    items(DiscoveryEngine.CURATED_CATEGORIES, key = { it }) { cat ->
+                        val selected = state.selectedCategory == cat
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceCard,
-                            modifier = Modifier
-                                .width(156.dp)
-                                .clickable { onPlaySmartMix(mix) }
+                            selected = selected,
+                            onClick = { onSelectCategory(cat) },
+                            shape = CircleShape,
+                            color = if (selected) colors.accentFill else colors.surfaceCard,
+                            contentColor = if (selected) Color.White else colors.textSecondary
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = colors.accentText,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = mix.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "${mix.subtitle} · ${mix.tracks.size} 首",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(cat, style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                if (!state.loadingCategory && state.categoryPlaylists.isEmpty()) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { onSelectCategory(state.selectedCategory) }) {
+                            Text("暂时没有歌单，点此重试", color = colors.accentText)
                         }
                     }
                 }
             }
-        }
-
-        // 3. Personalized "For You" Playlists
-        if (state.forYouPlaylists.isNotEmpty() || state.loadingForYou) {
-            item {
-                SectionHeader(title = "为你推荐歌单", subtitle = "基于你的常听艺人、红心收藏与相似偏好")
-                if (state.loadingForYou && state.forYouPlaylists.isEmpty()) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
-                        color = colors.accentText
-                    )
-                } else {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(state.forYouPlaylists, key = { "fy_${it.id}" }) { card ->
-                            PlaylistSquareCard(
-                                card = card,
-                                onClick = { onOpenPlaylist(card) },
-                                modifier = Modifier.width(146.dp)
-                            )
-                        }
+            items(rows, key = { "genre-" + it.first().id }) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    row.forEach { card ->
+                        PlaylistSquareCard(card, { onOpenPlaylist(card) }, Modifier.weight(1f))
                     }
-                }
-            }
-        }
-
-        // 4. Curated Genre Playlist Plaza
-        item {
-            SectionHeader(title = "曲风歌单广场", subtitle = "点进歌单可直接试听单曲或整单无损导入")
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(DiscoveryEngine.CURATED_CATEGORIES) { cat ->
-                    val selected = state.selectedCategory == cat
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectCategory(cat) },
-                        label = { Text(cat, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accentText.copy(alpha = 0.14f),
-                            selectedLabelColor = colors.accentText
-                        )
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            if (state.loadingCategory && state.categoryPlaylists.isEmpty()) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
-                    color = colors.accentText
-                )
-            }
-        }
-
-        val rows = state.categoryPlaylists.chunked(2)
-        items(rows, key = { pair -> pair.joinToString("_") { it.id } }) { pair ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                PlaylistSquareCard(
-                    card = pair[0],
-                    onClick = { onOpenPlaylist(pair[0]) },
-                    modifier = Modifier.weight(1f)
-                )
-                if (pair.size > 1) {
-                    PlaylistSquareCard(
-                        card = pair[1],
-                        onClick = { onOpenPlaylist(pair[1]) },
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -417,58 +267,157 @@ fun DiscoverScreen(
 }
 
 @Composable
-private fun SectionHeader(title: String, subtitle: String) {
+private fun SectionHeader(title: String, loading: Boolean = false) {
     val colors = LenoTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 10.dp)
+    Row(Modifier.padding(start = 20.dp, top = 28.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+        if (loading) {
+            Spacer(Modifier.width(12.dp))
+            CircularProgressIndicator(Modifier.size(16.dp), color = colors.accentText, strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun RadioHero(summary: String, loading: Boolean, hasQueue: Boolean, onPlay: () -> Unit, onRefresh: () -> Unit) {
+    if (LenoTheme.colors.isClassic) {
+        ClassicRadio(summary, loading, hasQueue, onPlay, onRefresh)
+        return
+    }
+    val dark = LenoTheme.colors.isDark
+    val gradient = if (dark) listOf(Color(0xFF441635), Color(0xFF902746), Color(0xFFD96363))
+        else listOf(Color(0xFF781735), Color(0xFFBE3053), Color(0xFFFF936E))
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(24.dp))
+            .background(Brush.linearGradient(gradient))
     ) {
-        Text(text = title, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-        Spacer(Modifier.height(2.dp))
-        Text(text = subtitle, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+        VinylArt(Modifier.matchParentSize())
+        Column(Modifier.padding(22.dp)) {
+            Text("私人漫游 FM", style = MaterialTheme.typography.headlineSmall, fontSize = 25.sp,
+                lineHeight = 32.sp, color = Color.White)
+            Spacer(Modifier.height(8.dp))
+            Text(summary, style = MaterialTheme.typography.bodyMedium, color = Color.White,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.64f))
+            Spacer(Modifier.height(26.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onPlay, enabled = hasQueue || !loading,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White,
+                        contentColor = Color(0xFF981F40), disabledContainerColor = Color.White.copy(alpha = 0.9f),
+                        disabledContentColor = Color(0xFF981F40))
+                ) {
+                    if (loading && !hasQueue) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF981F40))
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(when { hasQueue -> "开始漫游"; loading -> "匹配中"; else -> "生成电台" })
+                }
+                if (hasQueue) {
+                    IconButton(onClick = onRefresh, enabled = !loading,
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.2f), CircleShape)) {
+                        if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.Refresh, contentDescription = "换一批", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The record is drawn locally so the header remains complete offline.
+@Composable
+private fun VinylArt(modifier: Modifier) {
+    Canvas(modifier) {
+        val r = minOf(size.height * 0.62f, size.width * 0.34f)
+        val center = Offset(size.width - r * 0.39f, size.height * 0.52f)
+        val black = Color(0xFF18131F)
+        val sheen = Color(0xFF564856)
+        drawCircle(Color.Black.copy(alpha = 0.15f), r * 1.03f, center + Offset(0f, r * 0.05f))
+        drawCircle(Brush.sweepGradient(listOf(black, sheen, black, black, sheen, black, black), center), r, center)
+        repeat(24) { i ->
+            drawCircle(Color.White.copy(alpha = if (i % 6 == 0) 0.18f else 0.08f),
+                r * (0.43f + i * 0.024f), center, style = Stroke(0.65.dp.toPx()))
+        }
+        drawCircle(Color(0xFFFFD2AD), r * 0.37f, center)
+        drawCircle(Color(0xFFFF846F), r * 0.31f, center)
+        drawCircle(black, r * 0.055f, center)
+        drawCircle(Color.White.copy(alpha = 0.6f), r * 0.065f, center, style = Stroke(1.dp.toPx()))
+    }
+}
+
+@Composable
+private fun SmartMixCard(mix: LocalSmartMix, onPlay: () -> Unit) {
+    val colors = LenoTheme.colors
+    val (icon, tint) = when (mix.id) {
+        "heavy" -> Icons.Rounded.Repeat to Color(0xFFC52A55)
+        "rediscover" -> Icons.Rounded.History to Color(0xFF6C54B3)
+        "lossless" -> Icons.Rounded.GraphicEq to Color(0xFF008575)
+        else -> Icons.Rounded.NightsStay to Color(0xFF396BBF)
+    }
+    Surface(onClick = onPlay, shape = RoundedCornerShape(LenoRadii.card), color = colors.surfaceCard) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (colors.isClassic) ClassicTile(icon, tint) else Box(Modifier.size(48.dp).background(tint, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = Color.White)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(mix.title, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("${mix.tracks.size} 首", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+            }
+        }
     }
 }
 
 @Composable
 private fun RadioTrackRow(
     item: RadioTrackItem,
+    showReason: Boolean,
+    first: Boolean,
+    last: Boolean,
     isPlayingCurrent: Boolean,
     onPlay: () -> Unit,
     onDownload: () -> Unit
 ) {
     val colors = LenoTheme.colors
     val track = item.track
+    val rowFrame = if (colors.isClassic) {
+        val top = if (first) 11.dp else 0.dp
+        val bottom = if (last) 11.dp else 0.dp
+        Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(top, top, bottom, bottom))
+            .background(colors.surfaceCard)
+    } else Modifier
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(rowFrame)
             .clickable(onClick = onPlay)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = if (colors.isClassic) 10.dp else 20.dp, end = if (colors.isClassic) 0.dp else 10.dp,
+                top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(52.dp)
+                .classicCover(colors.isClassic)
+                .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else 12.dp))
                 .background(colors.chipContainer),
             contentAlignment = Alignment.Center
         ) {
+            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = colors.textSecondary)
             if (track.coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model = track.coverUrl,
-                    contentDescription = track.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = colors.textSecondary)
+                AsyncImage(model = track.coverUrl, contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.name,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 color = if (isPlayingCurrent) colors.accentText else colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -480,7 +429,7 @@ private fun RadioTrackRow(
             ) {
                 Text(
                     text = track.artist.ifBlank { "未知艺人" },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -490,7 +439,7 @@ private fun RadioTrackRow(
                     MetaBadge(text = track.ext.uppercase(), highlighted = track.isLossless)
                 }
             }
-            if (item.reason.isNotBlank()) {
+            if (showReason && item.reason.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = item.reason,
@@ -501,8 +450,8 @@ private fun RadioTrackRow(
                 )
             }
         }
-        IconButton(onClick = onDownload, modifier = Modifier.size(42.dp)) {
-            Icon(Icons.Rounded.Download, contentDescription = "下载 ${track.name}", tint = colors.accentText, modifier = Modifier.size(20.dp))
+        IconButton(onClick = onDownload, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.Download, contentDescription = "下载 ${track.name}", tint = colors.textSecondary, modifier = Modifier.size(21.dp))
         }
     }
 }
@@ -514,18 +463,16 @@ private fun PlaylistSquareCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LenoTheme.colors
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-    ) {
+    Column(modifier = modifier.clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
+                .classicCover(colors.isClassic)
+                .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else 16.dp))
                 .background(colors.chipContainer)
         ) {
+            Icon(Icons.Rounded.MusicNote, null, Modifier.align(Alignment.Center).size(32.dp), tint = colors.textSecondary)
             if (card.coverUrl.isNotBlank()) {
                 AsyncImage(
                     model = card.coverUrl,
@@ -551,10 +498,10 @@ private fun PlaylistSquareCard(
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = card.name,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
             color = colors.textPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -593,11 +540,11 @@ private fun DiscoverPlaylistDetailView(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceCanvas),
+            .musicCanvas(colors),
         contentPadding = bottomContentPadding
     ) {
         item {
-            Row(
+            if (colors.isClassic) ClassicBar("精选歌单", onBack) else Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -738,7 +685,7 @@ private fun DiscoverPlaylistDetailView(
                                     color = colors.accentText
                                 )
                             } else {
-                                IconButton(onClick = { onDownloadItem(item) }, modifier = Modifier.size(42.dp)) {
+                                IconButton(onClick = { onDownloadItem(item) }, modifier = Modifier.size(48.dp)) {
                                     Icon(
                                         Icons.Rounded.Download,
                                         contentDescription = "下载 ${item.title}",

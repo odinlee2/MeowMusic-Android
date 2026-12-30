@@ -1,0 +1,53 @@
+package com.lenomusic.android
+
+import com.lenomusic.android.ui.screens.LibrarySort
+import com.lenomusic.android.ui.screens.libraryResults
+import com.lenomusic.android.ui.screens.wallIndex
+import com.lenomusic.android.ui.screens.wallTarget
+import com.lenomusic.android.ui.screens.wordProgress
+import com.lenomusic.engine.model.SongTrack
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlayerAndLibraryTest {
+    private val a = SongTrack("1", "River", "Summer", album = "Ocean", ext = "mp3", durationSec = 250, sizeBytes = 10)
+    private val b = SongTrack("2", "River", "Winter", album = "Night", ext = "flac", durationSec = 150, sizeBytes = 20)
+    private val c = SongTrack("3", "Coast", "Summer", album = "Ocean", ext = "wav", durationSec = 200, sizeBytes = 30)
+    private val tracks = listOf(a, b, c)
+
+    @Test fun coverWallWrapsInBothDirections() {
+        assertEquals(11, wallIndex(-1, 12))
+        assertEquals(0, wallIndex(12, 12))
+        assertEquals(2, wallIndex(-10, 3))
+        assertEquals(0, wallIndex(5, 1))
+    }
+
+    @Test fun dragSettlesToNearestCoverAndBoundsFastFlings() {
+        assertEquals(1, wallTarget(0.65f, 0f, 8))
+        assertEquals(-1, wallTarget(-0.8f, 0f, 8))
+        assertEquals(0, wallTarget(0f, -1000f, 2))
+        assertEquals(1, wallTarget(0f, 1000f, 2))
+        assertTrue(wallTarget(0f, 5000f, 24) in 1..4)
+    }
+
+    @Test fun wordHighlightHandlesSeekingGapsAndMissingDuration() {
+        assertEquals(0f, wordProgress(100, 200, 0))
+        assertEquals(1f, wordProgress(200, 200, 0))
+        assertEquals(0.5f, wordProgress(400, 200, 400))
+        assertEquals(1f, wordProgress(900, 200, 400))
+    }
+
+    @Test fun librarySearchRequiresEveryTermAndKeepsNamesakes() {
+        assertEquals(listOf(a, b), libraryResults(tracks, "  river ", LibrarySort.RECENT, false))
+        assertEquals(listOf(b), libraryResults(tracks, "winter  RIVER", LibrarySort.RECENT, false))
+        assertEquals(listOf(c), libraryResults(tracks, "ocean", LibrarySort.RECENT, true))
+        assertEquals(listOf(b), libraryResults(tracks, "FLAC", LibrarySort.RECENT, true))
+    }
+
+    @Test fun sortIsStableAndDoesNotModifySource() {
+        assertEquals(listOf(c, b, a), libraryResults(tracks, "", LibrarySort.SIZE, false))
+        assertEquals(listOf(a, c, b), libraryResults(tracks, "", LibrarySort.LENGTH, false))
+        assertEquals(listOf(c, a, b), libraryResults(tracks, "", LibrarySort.TITLE, false))
+        assertEquals(listOf(a, b, c), tracks)
+    }
+}

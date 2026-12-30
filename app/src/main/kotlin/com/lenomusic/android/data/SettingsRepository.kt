@@ -37,11 +37,15 @@ data class AppSettings(
     val nameTemplate: String = "",
     val pathTemplate: String = "",
     val dedupeBeforeDownload: Boolean = true,
+    val fadeSeconds: Int = 0,
+    val prebufferOnline: Boolean = false,
+    val previewCacheMb: Int = 300,
     val keepStreamCacheAsDownload: Boolean = false,
     val loopMode: LoopMode = LoopMode.ALL,
     val usbDirectBypass: Boolean = true,
     val fixedDigitalVolume: Boolean = false,
     val rememberDeviceVolume: Boolean = true,
+    val classicStyle: Boolean = false,
     val deviceVolumes: Map<String, Int> = emptyMap()
 ) {
     fun toDownloadOptions(
@@ -83,11 +87,15 @@ class SettingsRepository(private val context: Context) {
         val NAME_TEMPLATE = stringPreferencesKey("name_template")
         val PATH_TEMPLATE = stringPreferencesKey("path_template")
         val DEDUPE_BEFORE_DL = booleanPreferencesKey("dedupe_before_download")
+        val PREVIEW_MB = intPreferencesKey("preview_cache_mb")
+        val FADE = intPreferencesKey("fade_seconds")
+        val PREBUFFER = booleanPreferencesKey("prebuffer_online")
         val KEEP_STREAM = booleanPreferencesKey("keep_stream_as_download")
         val LOOP_MODE = intPreferencesKey("loop_mode")
         val USB_DIRECT_BYPASS = booleanPreferencesKey("usb_direct_bypass")
         val FIXED_DIGITAL_VOLUME = booleanPreferencesKey("fixed_digital_volume")
         val REMEMBER_DEVICE_VOLUME = booleanPreferencesKey("remember_device_volume")
+        val CLASSIC_STYLE = booleanPreferencesKey("classic_style")
         val DEVICE_VOLUMES_JSON = stringPreferencesKey("device_volumes_json")
     }
 
@@ -116,15 +124,23 @@ class SettingsRepository(private val context: Context) {
             nameTemplate = prefs[Keys.NAME_TEMPLATE] ?: "",
             pathTemplate = prefs[Keys.PATH_TEMPLATE] ?: "",
             dedupeBeforeDownload = prefs[Keys.DEDUPE_BEFORE_DL] ?: true,
+            fadeSeconds = (prefs[Keys.FADE] ?: 0).coerceIn(0, 5),
+            prebufferOnline = prefs[Keys.PREBUFFER] ?: false,
+            previewCacheMb = (prefs[Keys.PREVIEW_MB] ?: 300).coerceIn(100, 1024),
             keepStreamCacheAsDownload = prefs[Keys.KEEP_STREAM] ?: false,
             loopMode = LoopMode.fromCode(prefs[Keys.LOOP_MODE] ?: LoopMode.ALL.code),
             usbDirectBypass = prefs[Keys.USB_DIRECT_BYPASS] ?: true,
             fixedDigitalVolume = prefs[Keys.FIXED_DIGITAL_VOLUME] ?: false,
             rememberDeviceVolume = prefs[Keys.REMEMBER_DEVICE_VOLUME] ?: true,
+            classicStyle = prefs[Keys.CLASSIC_STYLE] ?: false,
             deviceVolumes = prefs[Keys.DEVICE_VOLUMES_JSON]
                 ?.let { raw -> runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrNull() }
                 .orEmpty()
         )
+    }
+
+    suspend fun updateClassicStyle(enabled: Boolean) {
+        context.lenoDataStore.edit { it[Keys.CLASSIC_STYLE] = enabled }
     }
 
     suspend fun updateSources(sources: Set<SourceId>) {
@@ -188,6 +204,18 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateDedupeBeforeDownload(enabled: Boolean) {
         context.lenoDataStore.edit { it[Keys.DEDUPE_BEFORE_DL] = enabled }
+    }
+
+    suspend fun updatePreviewCacheMb(mb: Int) {
+        context.lenoDataStore.edit { it[Keys.PREVIEW_MB] = mb.coerceIn(100, 1024) }
+    }
+
+    suspend fun updateFade(seconds: Int) {
+        context.lenoDataStore.edit { it[Keys.FADE] = seconds.coerceIn(0, 5) }
+    }
+
+    suspend fun updatePrebuffer(enabled: Boolean) {
+        context.lenoDataStore.edit { it[Keys.PREBUFFER] = enabled }
     }
 
     suspend fun updateKeepStreamCache(enabled: Boolean) {

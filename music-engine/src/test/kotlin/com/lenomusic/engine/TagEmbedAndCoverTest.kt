@@ -24,6 +24,66 @@ class TagEmbedAndCoverTest {
         byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(800)
 
     @Test
+    fun lyricsOnlyRewritePreservesArtworkAndAudio() {
+        val tmp = kotlin.io.path.createTempDirectory("tag_rewrite").toFile()
+        try {
+            val audio = ByteArray(180_000) { it.toByte() }
+            val flac = "fLaC".toByteArray() + byteArrayOf(0x80.toByte(), 0, 0, 34) + ByteArray(34)
+            for (ext in listOf("flac", "mp3")) {
+                val file = File(tmp, "test.$ext")
+                file.writeBytes(if (ext == "mp3") audio else flac + audio)
+                assertTrue(AudioTagWriter.writeTags(file, AudioTagPayload("Test", "Artist", coverBytes = fakePng())))
+                assertTrue(AudioTagWriter.writeTags(file, AudioTagPayload("", "", lyrics = "new lyrics")))
+                val tag = AudioTagWriter.readTags(file)
+                assertEquals(fakePng().size, tag.coverBytesSize)
+                assertEquals("image/png", tag.coverMime)
+                assertEquals("Test", tag.title)
+                assertEquals("new lyrics", tag.lyrics)
+                val bytes = file.readBytes()
+                assertTrue(audio.contentEquals(bytes.copyOfRange(bytes.size - audio.size, bytes.size)))
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun invalidMetadataDoesNotReplaceOriginalFiles() {
+        val tmp = kotlin.io.path.createTempDirectory("tag_invalid").toFile()
+        try {
+            val truncated = mapOf(
+                "mp3" to ("ID3".toByteArray() + byteArrayOf(3, 0, 0, 0, 0, 1, 0)),
+                "flac" to ("fLaC".toByteArray() + byteArrayOf(0x80.toByte(), 0, 0, 34))
+            )
+            for ((ext, bytes) in truncated) {
+                val file = File(tmp, "invalid.$ext")
+                file.writeBytes(bytes)
+                assertFalse(AudioTagWriter.writeTags(file, AudioTagPayload("New", "Artist")))
+                assertTrue(bytes.contentEquals(file.readBytes()))
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun id3v24RetainsPictureAndFrameSizesWhenAddingLongText() {
+        val file = kotlin.io.path.createTempFile("id3v24", ".mp3").toFile()
+        try {
+            file.writeBytes("ID3".toByteArray() + byteArrayOf(4, 0, 0, 0, 0, 0, 0) + ByteArray(1024))
+            val lyrics = "长文本".repeat(256)
+            assertTrue(AudioTagWriter.writeTags(file, AudioTagPayload("A", "B", coverBytes = fakeJpg())))
+            assertTrue(AudioTagWriter.writeTags(file, AudioTagPayload("", "", lyrics = lyrics)))
+            val result = AudioTagWriter.readTags(file)
+            assertEquals(lyrics, result.lyrics)
+            assertEquals(fakeJpg().size, result.coverBytesSize)
+            assertEquals(4, file.readBytes()[3].toInt())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun coverMagicValidationRecognizesPngAndJpegAndRejectsGarbage() {
         assertTrue(FormatUtils.isValidCoverImage(fakePng()))
         assertTrue(FormatUtils.isValidCoverImage(fakeJpg()))

@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">MeowMusic</string>
+    <string name="widget_label">喵喵音乐 · 播放控制</string>
+    <string name="widget_empty">打开资料库</string>
+    <string name="widget_prev">上一首</string>
+    <string name="widget_play">播放</string>
+    <string name="widget_pause">暂停</string>
+    <string name="widget_next">下一首</string>
 </resources>

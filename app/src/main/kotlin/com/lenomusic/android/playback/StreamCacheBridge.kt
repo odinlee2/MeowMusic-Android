@@ -1,57 +1,129 @@
 package com.lenomusic.android.playback
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSink
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheEvictor
+import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.SimpleCache
 import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.SongTrack
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
+import java.util.TreeSet
 
-/**
- * Manages temporary stream-while-playing cache files (aligned with LenoMusic PR #42 `preview_base`):
- * 1) Isolates cached previews by SHA-256(source, id, ext, sizeBytes) so same-name tracks from
- *    different albums/sources/qualities never collide or play stale versions.
- * 2) Clicking "Download" on a currently streaming track can reuse already-fetched bytes.
- * 3) If user enables "Keep stream cache as download", completed cache can be promoted into downloads.
- */
-class StreamCacheBridge(context: Context) {
-    private val cacheDir = File(context.cacheDir, "stream_cache").apply { mkdirs() }
-
-    fun previewKeyFor(track: SongTrack): String = computePreviewKey(track)
+/** One process-wide cache. Local file/content URIs are handled outside the HTTP cache. */
+@OptIn(UnstableApi::class)
+class StreamCacheBridge(private val context: Context) {
+    private val used = MutableStateFlow(0L)
+    val usedBytes = used.asStateFlow()
+    private val evictor = PreviewEvictor { used.value = it }
+    private val cache by lazy {
+        SimpleCache(File(context.cacheDir, "preview_media3"), evictor, StandaloneDatabaseProvider(context))
+    }
 
     companion object {
         fun computePreviewKey(track: SongTrack): String {
             val identity = track.id.ifBlank {
                 "${track.name}\n${track.artist}\n${track.album}\n${track.durationSec}"
             }
-            val raw = "${track.source.id}\n$identity\n${track.ext}\n${track.sizeBytes}"
-            val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-            val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
-            val label = FormatUtils.sanitizeFileName("${track.name} - ${track.artist}").take(64)
-            return "[$hex] $label"
+            val ext = FormatUtils.extFromUrl(track.directUrl).ifBlank { track.ext.lowercase() }
+            val variant = if (track.sizeBytes > 0) track.sizeBytes.toString() else track.directUrl
+            val raw = "${track.source.id}\n$identity\n$ext\n$variant"
+            return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+                .joinToString("") { "%02x".format(it) }
         }
     }
 
-    fun cacheFileFor(track: SongTrack): File {
-        val ext = track.ext.ifBlank { "mp3" }.lowercase()
-        return File(cacheDir, "${previewKeyFor(track)}.$ext.part")
+    fun playbackFactory(): DataSource.Factory {
+        val sinkFactory = CacheDataSink.Factory().setCache(cache).setFragmentSize(2L * 1024 * 1024)
+        val http = CacheDataSource.Factory()
+            .setCache(cache)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .setUpstreamDataSourceFactory(DefaultHttpDataSource.Factory())
+            .setCacheWriteDataSinkFactory {
+                val sink = sinkFactory.createDataSink()
+                object : DataSink by sink {
+                    override fun open(dataSpec: DataSpec) {
+                        // Make committed fragments available to downloads during long tracks.
+                        sink.open(dataSpec.buildUpon()
+                            .setFlags(dataSpec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build())
+                    }
+                }
+            }
+        return DefaultDataSource.Factory(context, http)
     }
 
-    fun findReusablePart(track: SongTrack): File? {
-        val f = cacheFileFor(track)
-        return if (f.exists() && f.length() > 0L) f else null
-    }
-
-    fun trimCache(maxBytes: Long = 300L * 1024L * 1024L) {
-        val files = cacheDir.listFiles()?.sortedBy { it.lastModified() } ?: return
-        var total = files.sumOf { it.length() }
-        for (f in files) {
-            if (total <= maxBytes) break
-            total -= f.length()
-            f.delete()
+    /** Let the player commit its first fragment before an automatic save starts a second request. */
+    suspend fun awaitFirstFragment(track: SongTrack) {
+        val key = computePreviewKey(track)
+        withTimeoutOrNull(6000L) {
+            used.first { cache.getCachedLength(key, 0L, Long.MAX_VALUE) > 0L }
         }
+    }
+
+    fun reuse(track: SongTrack, total: Long, part: File): Long = runCatching {
+        val key = computePreviewKey(track)
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        if (length > 0 && total > 0 && length != total) return 0L
+        val slices = cache.getCachedSpans(key).mapNotNull { span ->
+            span.file?.let { CachedSlice(span.position, span.length, it) }
+        }
+        copyCachedPrefix(slices, total, part)
+    }.getOrDefault(0L)
+
+    fun setLimit(mb: Int) {
+        // Wait for SimpleCache initialization before entering its monitor.
+        cache.checkInitialization()
+        synchronized(cache) { evictor.resize(cache, mb.coerceIn(100, 1024) * 1024L * 1024) }
     }
 
     fun clearAll() {
-        cacheDir.listFiles()?.forEach { it.delete() }
+        cache.keys.forEach { cache.removeResource(it) }
+    }
+}
+
+/** SimpleCache serializes notifications. Spans are sorted by last read, with a stable tie-breaker. */
+@OptIn(UnstableApi::class)
+private class PreviewEvictor(private val report: (Long) -> Unit) : CacheEvictor {
+    private var limit = 1024L * 1024 * 1024
+    private val lru = TreeSet(compareBy<CacheSpan>({ it.lastTouchTimestamp }, { it.key }, { it.position }))
+    override fun requiresCacheSpanTouches() = true
+    override fun onCacheInitialized() = Unit
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) = Unit
+
+    fun resize(cache: Cache, maxBytes: Long) {
+        limit = maxBytes
+        while (cache.cacheSpace > limit) cache.removeSpan(lru.pollFirst() ?: break)
+        report(cache.cacheSpace)
+    }
+
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        lru.add(span)
+        resize(cache, limit)
+    }
+
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        lru.remove(span)
+        report(cache.cacheSpace)
+    }
+
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        lru.remove(oldSpan)
+        lru.add(newSpan)
     }
 }

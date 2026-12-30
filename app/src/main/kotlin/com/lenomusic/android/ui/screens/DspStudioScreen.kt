@@ -62,8 +62,7 @@ import com.lenomusic.android.dsp.PeqFilterType
 import com.lenomusic.android.dsp.SavedImpulseItem
 import com.lenomusic.android.dsp.SavedPeqPreset
 import com.lenomusic.android.playback.AudioPathSnapshot
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
@@ -115,12 +114,20 @@ fun DspStudioScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceCanvas)
+            .musicCanvas(colors)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         // Top Header
-        Row(
+        if (colors.isClassic) {
+            ClassicBar("64-bit DSP 调音台", onBack)
+            Text(
+                if (audioPath.usbExclusiveReady) "USB 独占直通就绪 · " + audioPath.usbDeviceName
+                else "请先在设置中授权 USB 独占权限以启用 DSP",
+                style = MaterialTheme.typography.labelMedium, color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)
+            )
+        } else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),

@@ -76,8 +76,7 @@ import com.lenomusic.android.ui.state.DownloadsCategory
 import com.lenomusic.android.ui.state.DownloadsSegment
 import com.lenomusic.android.ui.state.HistoryFilter
 import com.lenomusic.android.ui.state.LibraryRoute
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadStatus
 import com.lenomusic.engine.model.DownloadTaskItem
@@ -137,12 +136,22 @@ fun DownloadsScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceCanvas),
+            .musicCanvas(colors),
         contentPadding = bottomContentPadding
     ) {
         // Header
         item {
-            Row(
+            if (colors.isClassic) ClassicBar("下载",
+                leading = { ClassicKey("导入歌单", onOpenPlaylistImport, Icons.AutoMirrored.Rounded.PlaylistAdd) },
+                trailing = {
+                    if (segment == DownloadsSegment.TASKS && tasks.isNotEmpty()) {
+                        if (activeTasks.isNotEmpty()) ClassicKey("全部暂停", onPauseAll)
+                        else ClassicKey("全部继续", onResumeAll)
+                    } else if (segment == DownloadsSegment.HISTORY && history.isNotEmpty()) {
+                        ClassicKey("清空历史", onClearHistory)
+                    }
+                }
+            ) else Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
@@ -260,7 +269,7 @@ fun DownloadsScreen(
                 if (tasks.isNotEmpty()) {
                     item {
                         Text(
-                            text = "并行上限 ${settings.downloadWorkers} 路 · 实时速度 ${FormatUtils.formatSpeed(totalSpeed)} · 1MB 分片续传",
+                            text = "并行上限 ${settings.downloadWorkers} 路 · 等待 ${tasks.count { it.status == DownloadStatus.QUEUED }} 首 · ${FormatUtils.formatSpeed(totalSpeed)}",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textSecondary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -754,7 +763,7 @@ private fun DownloadTaskRow(
                     }
                     Spacer(Modifier.height(2.dp))
                     val statusLine = when (task.status) {
-                        DownloadStatus.QUEUED -> "等待并发槽位…"
+                        DownloadStatus.QUEUED -> "排队中，按加入顺序下载"
                         DownloadStatus.RESOLVING -> "正在解析音频直链…"
                         DownloadStatus.DOWNLOADING -> {
                             val pct = (task.progressFraction * 100).toInt()
@@ -778,6 +787,7 @@ private fun DownloadTaskRow(
                 }
 
                 IconButton(
+                    enabled = task.status != DownloadStatus.TAGGING,
                     onClick = if (isActive) onPause else onResume,
                     modifier = Modifier.size(48.dp)
                 ) {
@@ -789,6 +799,7 @@ private fun DownloadTaskRow(
                 }
 
                 IconButton(
+                    enabled = task.status != DownloadStatus.TAGGING,
                     onClick = onCancel,
                     modifier = Modifier.size(48.dp)
                 ) {

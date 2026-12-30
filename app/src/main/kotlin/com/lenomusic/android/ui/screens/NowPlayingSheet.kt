@@ -6,6 +6,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +61,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import com.lenomusic.android.ui.theme.*
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -75,18 +81,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.lenomusic.android.playback.AudioOutputMode
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.PlaybackUiState
-import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.engine.lyric.LyricParser
 import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.LoopMode
@@ -108,6 +123,7 @@ fun NowPlayingView(
     audioPath: AudioPathSnapshot,
     lyricMode: LyricMode,
     isFavorite: Boolean,
+    onWall: (() -> Unit)?,
     showDismissHeader: Boolean,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -125,16 +141,23 @@ fun NowPlayingView(
     onOpenDspStudio: () -> Unit,
     onSetCurrentVolume: (Int) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onQueueNext: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onKeepCurrent: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
-    var showLyricsFull by remember { mutableStateOf(false) }
+    var showLyricsFull by rememberSaveable { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSignalPathSheet by remember { mutableStateOf(false) }
 
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
+    val classic = LenoTheme.colors.isClassic
+    val playerAccent = Color(0xFFFF5C82)
+    val keyColor = Color.White
     val stageGradient = Brush.verticalGradient(
         colors = listOf(
             Color(0xFF281722),
@@ -143,7 +166,16 @@ fun NowPlayingView(
         )
     )
 
-    Box(
+    val viewport = LocalWindowInfo.current.containerSize
+    if (classic || (showDismissHeader && viewport.width > viewport.height)) {
+        DeckPlayer(
+            playback, audioPath, lyricMode, isFavorite, onDismiss.takeIf { showDismissHeader }, onWall,
+            onTogglePlayPause, onNext, onPrevious, onSeekTo, onCycleLoopMode, showLyricsFull,
+            { showLyricsFull = !showLyricsFull }, onCycleLyricMode, { onToggleFavorite(track) },
+            { onDownloadCurrent(track) }, { onInspectTrack(track) }, { showQueueSheet = true },
+            { showSignalPathSheet = true }, onSetCurrentVolume, modifier
+        )
+    } else Box(
         modifier = modifier
             .fillMaxSize()
             .background(stageGradient)
@@ -191,6 +223,9 @@ fun NowPlayingView(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.72f)
                     )
+                }
+                if (onWall != null) IconButton(onClick = onWall) {
+                    Icon(Icons.Rounded.ViewCarousel, "专辑封面墙", tint = Color.White)
                 }
                 IconButton(onClick = { onInspectTrack(track) }, modifier = Modifier.size(48.dp)) {
                     Icon(
@@ -246,7 +281,7 @@ fun NowPlayingView(
                         )
                     }
                     TextButton(onClick = onCycleLyricMode) {
-                        Text(lyricMode.label, color = Color(0xFFFF5C82))
+                        Text(lyricMode.label, color = playerAccent)
                     }
                 }
 
@@ -428,16 +463,18 @@ fun NowPlayingView(
 
             // Scrubber + Monospace Timestamps
             val sliderVal = if (dragging) dragFraction else playback.progressFraction
+            val scrub: (Float) -> Unit = {
+                dragging = true
+                dragFraction = it
+            }
+            val finishScrub = {
+                dragging = false
+                onSeekTo((dragFraction * playback.durationMs).toLong())
+            }
             Slider(
                 value = sliderVal.coerceIn(0f, 1f),
-                onValueChange = {
-                    dragging = true
-                    dragFraction = it
-                },
-                onValueChangeFinished = {
-                    dragging = false
-                    onSeekTo((dragFraction * playback.durationMs).toLong())
-                },
+                onValueChange = scrub,
+                onValueChangeFinished = finishScrub,
                 colors = SliderDefaults.colors(
                     thumbColor = Color.White,
                     activeTrackColor = Color.White,
@@ -477,7 +514,7 @@ fun NowPlayingView(
                     Icon(
                         imageVector = loopIcon,
                         contentDescription = playback.loopMode.label,
-                        tint = if (playback.loopMode == LoopMode.OFF) Color.White.copy(alpha = 0.45f) else Color(0xFFFF5C82)
+                        tint = if (playback.loopMode == LoopMode.OFF) Color.White.copy(alpha = 0.45f) else playerAccent
                     )
                 }
 
@@ -485,7 +522,7 @@ fun NowPlayingView(
                     Icon(
                         Icons.Rounded.SkipPrevious,
                         contentDescription = "上一首",
-                        tint = Color.White,
+                        tint = keyColor,
                         modifier = Modifier.size(34.dp)
                     )
                 }
@@ -520,7 +557,7 @@ fun NowPlayingView(
                     Icon(
                         Icons.Rounded.SkipNext,
                         contentDescription = "下一首",
-                        tint = Color.White,
+                        tint = keyColor,
                         modifier = Modifier.size(34.dp)
                     )
                 }
@@ -546,13 +583,13 @@ fun NowPlayingView(
                     Icon(
                         Icons.Rounded.Lyrics,
                         contentDescription = null,
-                        tint = if (showLyricsFull) Color(0xFFFF5C82) else Color.White.copy(alpha = 0.78f),
+                        tint = if (showLyricsFull) playerAccent else Color.White.copy(alpha = 0.78f),
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (showLyricsFull) "返回封面" else "逐字歌词 · ${lyricMode.label}",
-                        color = if (showLyricsFull) Color(0xFFFF5C82) else Color.White.copy(alpha = 0.78f)
+                        color = if (showLyricsFull) playerAccent else Color.White.copy(alpha = 0.78f)
                     )
                 }
 
@@ -583,6 +620,7 @@ fun NowPlayingView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(bottom = 28.dp)
             ) {
                 Text(
@@ -761,54 +799,15 @@ fun NowPlayingView(
     }
 
     if (showQueueSheet) {
-        ModalBottomSheet(onDismissRequest = { showQueueSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-                Text(
-                    text = "待播队列（${playback.queue.size}）",
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                LazyColumn(modifier = Modifier.height(360.dp)) {
-                    itemsIndexed(playback.queue) { idx, qTrack ->
-                        val active = idx == playback.currentIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSelectQueueIndex(idx)
-                                    showQueueSheet = false
-                                }
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = qTrack.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (active) Color(0xFFFF5C82) else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = qTrack.artist,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (qTrack.ext.isNotBlank()) {
-                                Text(
-                                    text = qTrack.ext.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        PlaybackQueueSheet(
+            order = playback.order, playing = playback.isPlaying,
+            onDismiss = { showQueueSheet = false },
+            onSelect = { index ->
+                if (index != playback.currentIndex) onSelectQueueIndex(index)
+                showQueueSheet = false
+            },
+            onNext = onQueueNext, onMove = onMove, onRemove = onRemove, onKeepCurrent = onKeepCurrent
+        )
     }
 }
 
@@ -826,7 +825,7 @@ private fun SignalNodeRow(step: String, detail: String) {
 }
 
 @Composable
-private fun SynchronizedLyricStage(
+internal fun SynchronizedLyricStage(
     lines: List<LyricLine>,
     positionMs: Long,
     lyricMode: LyricMode,
@@ -834,102 +833,124 @@ private fun SynchronizedLyricStage(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val listState = rememberLazyListState()
-    val activeIdx = LyricParser.activeLineIndex(lines, positionMs)
-    val gapStage = LyricParser.detectGapStage(lines, positionMs)
-
-    LaunchedEffect(activeIdx) {
-        if (activeIdx >= 0) {
-            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
-        }
-    }
-
-    if (isLoading) {
+    if (isLoading || lines.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color.White.copy(alpha = 0.8f))
+            if (isLoading) CircularProgressIndicator(color = Color.White.copy(alpha = 0.8f))
+            else Text("暂无同步歌词", color = Color.White.copy(alpha = 0.65f))
         }
         return
     }
-
-    if (lines.isEmpty()) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text(
-                text = "暂无同步歌词",
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.White.copy(alpha = 0.6f)
-            )
+    val list = rememberLazyListState()
+    val active = LyricParser.activeLineIndex(lines, positionMs)
+    val gap = LyricParser.detectGapStage(lines, positionMs)
+    val dragging by list.interactionSource.collectIsDraggedAsState()
+    var browsing by remember(lines) { mutableStateOf(false) }
+    LaunchedEffect(dragging, lines) {
+        if (dragging) browsing = true
+        else if (browsing) {
+            kotlinx.coroutines.delay(3200)
+            browsing = false
         }
-        return
     }
-
-    Column(modifier = modifier) {
-        if (gapStage != LyricGapStage.NONE) {
-            BreathingGapIndicator(
-                label = if (gapStage == LyricGapStage.INTRO) "前奏中" else "间奏中",
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-        }
-
+    LaunchedEffect(active, lines, browsing, dragging, lyricMode) {
+        if (!browsing && !dragging) list.animateScrollToItem(active.coerceAtLeast(0))
+    }
+    val accent = if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
+    BoxWithConstraints(modifier) {
+        val pad = (maxHeight * 0.46f - 22.dp).coerceAtLeast(0.dp)
         LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(vertical = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = Modifier.fillMaxSize()
+            state = list,
+            contentPadding = PaddingValues(top = pad, bottom = maxHeight * 0.53f),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.12f to Color.Black,
+                        0.87f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                }
         ) {
-            itemsIndexed(lines) { idx, line ->
-                val isCurrent = idx == activeIdx
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSeekTo(line.startMs) }
-                        .padding(vertical = 4.dp)
-                ) {
-                    val primaryText = when {
-                        lyricMode == LyricMode.TRANS && line.translation.isNotBlank() -> line.translation
+            itemsIndexed(lines) { index, line ->
+                val current = index == active
+                val focus by animateFloatAsState(if (current) 1f else 0f, tween(310), label = "lyric focus")
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .clickable { browsing = false; onSeekTo(line.startMs) }
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        scaleX = 0.88f + focus * 0.12f
+                        scaleY = scaleX
+                        alpha = 0.46f + focus * 0.54f
+                    }.padding(vertical = 7.dp)) {
+                    val translated = lyricMode == LyricMode.TRANS && line.translation.isNotBlank()
+                    val text = when {
+                        translated -> line.translation
+                        line.words.isNotEmpty() -> line.words.joinToString("") { it.text }
                         else -> line.text
                     }
-
-                    if (isCurrent && line.words.isNotEmpty() && lyricMode != LyricMode.TRANS) {
-                        val annotated = buildAnnotatedString {
-                            for (w in line.words) {
-                                val sung = positionMs >= w.startMs
-                                withStyle(
-                                    SpanStyle(
-                                        color = if (sung) Color.White else Color.White.copy(alpha = 0.45f),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                ) {
-                                    append(w.text)
-                                }
-                            }
-                        }
-                        Text(
-                            text = annotated,
-                            fontSize = 23.sp,
-                            lineHeight = 32.sp
-                        )
+                    if (current && !translated && line.words.isNotEmpty() && text.isNotEmpty()) {
+                        TimedLyric(text, line, positionMs, accent)
                     } else {
-                        Text(
-                            text = primaryText,
-                            fontSize = if (isCurrent) 22.sp else 18.sp,
-                            lineHeight = if (isCurrent) 30.sp else 26.sp,
-                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isCurrent) Color.White else Color.White.copy(alpha = 0.42f)
-                        )
+                        Text(text, color = Color.White, fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp, lineHeight = 30.sp)
                     }
-
                     if (lyricMode == LyricMode.BOTH && line.translation.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = line.translation,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isCurrent) Color.White.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.32f)
-                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(line.translation, style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.78f))
                     }
                 }
             }
         }
+        if (browsing) {
+            TextButton(onClick = { browsing = false }, modifier = Modifier.align(Alignment.BottomEnd)
+                .background(Color(0xDC15171B), RoundedCornerShape(20.dp))) {
+                Text("回到当前句", color = accent)
+            }
+        } else if (gap != LyricGapStage.NONE) {
+            BreathingGapIndicator(if (gap == LyricGapStage.INTRO) "前奏中" else "间奏中",
+                Modifier.align(Alignment.TopStart))
+        }
+    }
+}
+
+internal fun wordProgress(position: Long, start: Long, duration: Long): Float = when {
+    position < start -> 0f
+    duration <= 0 -> 1f
+    else -> ((position - start).toFloat() / duration).coerceIn(0f, 1f)
+}
+
+@Composable
+private fun TimedLyric(text: String, line: LyricLine, position: Long, accent: Color) {
+    // Interpolate between position ticks. Seeking should jump straight to the new word.
+    val clock = remember(line) { Animatable(position.toFloat()) }
+    LaunchedEffect(position, line) {
+        if (kotlin.math.abs(clock.value - position) > 450f) clock.snapTo(position.toFloat())
+        else clock.animateTo(position.toFloat(), tween(115, easing = LinearEasing))
+    }
+    val words = line.words
+    val base = remember(line) { words.runningFold(0) { offset, word -> offset + word.text.length } }
+    var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
+    Box {
+        Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = 0.52f), onTextLayout = { layout = it })
+        Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = accent,
+            modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
+                val result = layout ?: return@drawWithContent
+                val time = clock.value.toLong()
+                val i = words.indexOfLast { it.startMs <= time }
+                if (i < 0) return@drawWithContent
+                val word = words[i]
+                val offset = base[i] + word.text.length * wordProgress(time, word.startMs, word.durationMs)
+                if (offset >= text.length) {
+                    drawContent()
+                } else {
+                    val glyph = offset.toInt()
+                    val box = result.getBoundingBox(glyph)
+                    val x = box.left + box.width * (offset - glyph)
+                    val path = result.getPathForRange(0, glyph)
+                    path.addRect(box.copy(right = x))
+                    clipPath(path) { this@drawWithContent.drawContent() }
+                }
+            })
     }
 }
 

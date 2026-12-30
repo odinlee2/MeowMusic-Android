@@ -5,12 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 data class HttpResp(
     val code: Int,
@@ -25,8 +20,7 @@ data class HttpResp(
 
 /**
  * Shared OkHttp wrapper mirroring LenoMusic's per-source header isolation,
- * redirect inspection (without pulling full audio body), and lenient TLS for
- * legacy Chinese music CDNs (e.g. mobilecdn.kugou.com).
+ * redirect inspection, and platform certificate and hostname validation.
  */
 class EngineHttpClient(
     private val defaultUserAgent: String = DEFAULT_UA,
@@ -38,22 +32,12 @@ class EngineHttpClient(
     private val noRedirectClient: OkHttpClient
 
     init {
-        val trustAll = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        }
-        val sslContext = SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
-        }
         okHttp = OkHttpClient.Builder()
-            .sslSocketFactory(sslContext.socketFactory, trustAll)
-            .hostnameVerifier { _, _ -> true }
             .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .writeTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .followRedirects(true)
-            .followSslRedirects(true)
+            .followSslRedirects(false)
             .build()
         // Mirrors LenoMusic's setDownloadTimeouts(true): no total call timeout so large full-200
         // audio downloads over slower links finish cleanly, while stalled reads still time out.

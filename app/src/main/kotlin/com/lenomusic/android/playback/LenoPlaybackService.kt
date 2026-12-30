@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
@@ -20,11 +21,13 @@ import com.lenomusic.android.LenoMusicApp
 import com.lenomusic.android.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -82,6 +85,7 @@ class LenoPlaybackService : MediaSessionService() {
             .build()
 
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(app.streamCacheBridge.playbackFactory()))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
@@ -89,31 +93,23 @@ class LenoPlaybackService : MediaSessionService() {
         exoPlayer = player
 
         // Seamlessly rebind AudioSink when USB exclusive mode becomes ready, released, or unplugged
-        exclusiveController.onExclusiveAvailabilityChanged = { ready ->
-            serviceScope.launch {
+        var rebindJob: Job? = null
+        exclusiveController.onExclusiveAvailabilityChanged = { change ->
+            rebindJob?.cancel()
+            rebindJob = serviceScope.launch {
                 val p = exoPlayer ?: return@launch
                 if (p.mediaItemCount <= 0) return@launch
-                val idx = p.currentMediaItemIndex
-                val pos = p.currentPosition.coerceAtLeast(0L)
-                val wasPlaying = p.playWhenReady
-                val isUnplugged = !ready &&
-                    usbAudioManager.exclusiveController.state.value.phase == UsbExclusivePhase.NO_DEVICE
-                if (isUnplugged) {
-                    // Pause cleanly on physical DAC unplug so speaker doesn't blast unexpectedly
-                    p.playWhenReady = false
-                    p.stop()
-                    p.seekTo(idx, pos)
-                    p.prepare()
-                    return@launch
-                }
+                // The route snapshot may still describe the old DAC.
+                if (change == UsbRouteChange.DETACHED) p.pause()
+                val item = p.currentMediaItem
                 p.stop()
-                if (!ready) {
-                    // Wait briefly for kernel snd-usb-audio driver re-attachment before reopening AudioTrack
+                if (change == UsbRouteChange.FALLBACK) {
+                    // Respect player changes while the kernel driver reattaches.
                     delay(220L)
                 }
-                p.seekTo(idx, pos)
-                p.prepare()
-                p.playWhenReady = wasPlaying
+                if (p.currentMediaItem == item && p.playbackState == Player.STATE_IDLE) {
+                    p.prepare()
+                }
             }
         }
 
@@ -154,13 +150,23 @@ class LenoPlaybackService : MediaSessionService() {
             }
         })
 
+        val fader = TrackFader(player, serviceScope)
+        player.addListener(fader)
+        serviceScope.launch {
+            combine(
+                app.settingsRepository.settingsFlow.map { it.fadeSeconds }.distinctUntilChanged(),
+                usbAudioManager.snapshot.map { it.bypassFades }.distinctUntilChanged()
+            ) { seconds, direct -> seconds to direct }.collect { (seconds, direct) ->
+                fader.configure(seconds, direct)
+            }
+        }
+
         // Observe USB audio routing settings in real time
         serviceScope.launch {
             app.settingsRepository.settingsFlow
                 .map { it.usbDirectBypass to it.fixedDigitalVolume }
                 .distinctUntilChanged()
                 .collect { (bypass, _) ->
-                    player.volume = 1.0f
                     player.setPreferredAudioDevice(
                         if (bypass && !usbAudioManager.snapshot.value.usbExclusiveReady) {
                             usbAudioManager.currentUsbDevice()
@@ -209,6 +215,7 @@ class LenoPlaybackService : MediaSessionService() {
             else -> mime?.substringAfter('/')?.uppercase().orEmpty()
         }
 
+        @OptIn(UnstableApi::class)
         private fun exoPcmEncodingToBits(pcmEncoding: Int): Int = when (pcmEncoding) {
             C.ENCODING_PCM_8BIT -> 8
             C.ENCODING_PCM_16BIT -> 16

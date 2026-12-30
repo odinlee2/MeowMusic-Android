@@ -4,11 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import com.lenomusic.engine.model.DownloadOptions
 import com.lenomusic.engine.model.DownloadStatus
 import com.lenomusic.engine.model.DownloadTaskItem
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
+import com.lenomusic.engine.model.TrackLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,7 +48,7 @@ data class PlayStatEntry(
  * Lightweight WAL-mode SQLite persistence for local tracks, resumable download tasks,
  * download deduplication history, recent search queries, favorites, and local listening taste stats.
  */
-class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusic.db", null, 2) {
+class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusic.db", null, 3) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -128,6 +130,7 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
             """.trimIndent()
         )
         createPlayStatsTable(db)
+        createLibraryIndex(db)
     }
 
     private fun createPlayStatsTable(db: SQLiteDatabase) {
@@ -152,6 +155,37 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createPlayStatsTable(db)
+        }
+        if (oldVersion < 3) createLibraryIndex(db)
+    }
+
+    private fun createLibraryIndex(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS library_index (
+                path TEXT PRIMARY KEY, modified INTEGER NOT NULL, signature TEXT NOT NULL,
+                track_json TEXT NOT NULL, language TEXT NOT NULL
+            )"""
+        )
+    }
+
+    internal fun loadLibraryIndex(): List<IndexedSong> = buildList {
+        readableDatabase.rawQuery("SELECT path, modified, signature, track_json, language FROM library_index", null).use { c ->
+            while (c.moveToNext()) {
+                val track = decodeTrack(c.getString(3)) ?: continue
+                if (track.localPath != c.getString(0)) continue
+                val language = TrackLanguage.entries.firstOrNull { it.id == c.getString(4) } ?: continue
+                add(IndexedSong(track, language, c.getLong(1), c.getString(2)))
+            }
+        }
+    }
+
+    internal fun updateLibraryIndex(changed: List<IndexedSong>, removed: Set<String>) {
+        writableDatabase.transaction(exclusive = false) {
+            removed.forEach { delete("library_index", "path = ?", arrayOf(it)) }
+            for (song in changed) {
+                execSQL("INSERT OR REPLACE INTO library_index(path, modified, signature, track_json, language) VALUES(?,?,?,?,?)",
+                    arrayOf<Any>(song.track.localPath, song.modified, song.signature, json.encodeToString(song.track), song.language.id))
+            }
         }
     }
 
@@ -268,10 +302,7 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
                 val opts = runCatching { json.decodeFromString<DownloadOptions>(c.getString(3)) }.getOrDefault(DownloadOptions())
                 val rawStatus = runCatching { DownloadStatus.valueOf(c.getString(4)) }.getOrDefault(DownloadStatus.PAUSED)
                 // Restore previously active tasks as PAUSED on cold start for safe resume
-                val safeStatus = when (rawStatus) {
-                    DownloadStatus.DOWNLOADING, DownloadStatus.RESOLVING, DownloadStatus.TAGGING -> DownloadStatus.PAUSED
-                    else -> rawStatus
-                }
+                val safeStatus = DownloadQueue.restoredStatus(rawStatus)
                 out += DownloadTaskItem(
                     taskId = c.getString(0),
                     track = track,

@@ -36,8 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.lenomusic.android.playback.PlaybackUiState
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 
 /**
  * Signature Element: "Living Track Capsule" (活态音轨胶囊)
@@ -55,12 +54,12 @@ fun LivingTrackCapsule(
 ) {
     val track = playback.currentTrack ?: return
     val colors = LenoTheme.colors
-    val shape = RoundedCornerShape(LenoRadii.capsuleOuter)
+    val shape = RoundedCornerShape(if (colors.isClassic) 0.dp else LenoRadii.capsuleOuter)
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .then(if (colors.isClassic) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             .clip(shape)
             .clickable(onClick = onExpand)
             .semantics { contentDescription = "正在播放 ${track.name}，点击展开全屏播放页" },
@@ -69,7 +68,7 @@ fun LivingTrackCapsule(
         shadowElevation = 6.dp,
         border = BorderStroke(1.dp, colors.glassBorder)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().then(if (colors.isClassic) Modifier.background(classicMetal) else Modifier)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -80,7 +79,8 @@ fun LivingTrackCapsule(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(LenoRadii.capsuleInnerArt))
+                        .classicCover(colors.isClassic)
+                        .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else LenoRadii.capsuleInnerArt))
                         .background(colors.chipContainer),
                     contentAlignment = Alignment.Center
                 ) {
@@ -136,7 +136,7 @@ fun LivingTrackCapsule(
                 // 48dp touch targets
                 IconButton(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(48.dp).classicChrome(colors.isClassic)
                 ) {
                     if (playback.isBuffering) {
                         CircularProgressIndicator(
@@ -156,7 +156,7 @@ fun LivingTrackCapsule(
 
                 IconButton(
                     onClick = onNext,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(48.dp).classicChrome(colors.isClassic)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,

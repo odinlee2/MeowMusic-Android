@@ -1,0 +1,354 @@
+package com.lenomusic.android
+
+import android.app.Activity
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.lenomusic.android.data.ListeningStore
+import com.lenomusic.android.playback.PlayerWidget
+import com.lenomusic.android.ui.screens.LenoMusicRoot
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import android.app.Instrumentation
+import android.content.ComponentName
+import android.content.Intent
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModelProvider
+import com.lenomusic.android.playback.PlaybackQueue
+import com.lenomusic.android.ui.screens.PlaybackQueueSheet
+import com.lenomusic.android.ui.state.AppViewModel
+import com.lenomusic.android.ui.theme.LenoMusicTheme
+import androidx.media3.exoplayer.ExoPlayer
+import com.lenomusic.android.playback.TrackFader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.lenomusic.android.playback.LenoPlaybackService
+import com.lenomusic.engine.model.LoopMode
+import com.lenomusic.engine.model.LyricMode
+import com.lenomusic.engine.model.SongTrack
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+
+/** Run with adb shell am instrument -w com.lenomusic.android.test/com.lenomusic.android.PlaybackSmoke */
+class PlaybackSmoke : Instrumentation() {
+    private var preview = false
+    private var library = false
+    private var deck = false
+    private var mediaPages = false
+
+    override fun onCreate(arguments: Bundle?) {
+        mediaPages = arguments?.getString("preview") == "pages"
+        deck = arguments?.getString("preview") == "deck"
+        library = arguments?.getString("preview") == "library"
+        preview = arguments?.getString("preview") == "true"
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun onStart() {
+        waitForIdleSync()
+        val app = targetContext.applicationContext as LenoMusicApp
+        runBlocking { app.playbackReady.await() }
+        if (mediaPages) {
+            previewMediaPages(app)
+            finish(Activity.RESULT_OK, Bundle())
+            return
+        }
+        if (deck) {
+            previewDeck(app)
+            finish(Activity.RESULT_OK, Bundle())
+            return
+        }
+        if (library) {
+            previewLibrary(app)
+            finish(Activity.RESULT_OK, Bundle())
+            return
+        }
+        if (preview) {
+            previewLayouts(app)
+            finish(Activity.RESULT_OK, Bundle())
+            return
+        }
+        val controller = app.playbackController
+        val entries = mutableListOf<String>()
+        val dir = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "playbackSmoke").toFile()
+        val result = runCatching {
+            val items = listOf("A", "B", "C").map { silence(dir, it) }
+            val point = verifyStore(app, items)
+            val token = SessionToken(app, ComponentName(app, LenoPlaybackService::class.java))
+            val observer = MediaController.Builder(app, token).setApplicationLooper(app.mainLooper)
+                .buildAsync().get(8, TimeUnit.SECONDS)
+            var automatic = 0
+            var buffers = 0
+            runOnMainSync {
+                // Keep other apps' audio focus while running the silent fixture.
+                if (observer.isCommandAvailable(Player.COMMAND_SET_AUDIO_ATTRIBUTES)) {
+                    observer.setAudioAttributes(observer.audioAttributes, false)
+                }
+                observer.addListener(object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) automatic++
+                    }
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_BUFFERING) buffers++
+                    }
+                })
+                controller.onCheckpoint = null
+                controller.onTrackPlayed = { entries.add("start-" + it.id) }
+                controller.onTrackCompleted = { entries.add("end-" + it.id) }
+                controller.onTrackSkipped = null
+                controller.configure(LoopMode.OFF, LyricMode.BOTH, false)
+                controller.playTracks(items, 0)
+            }
+            fun await(label: String, condition: () -> Boolean) {
+                val stop = SystemClock.elapsedRealtime() + 10000L
+                while (SystemClock.elapsedRealtime() < stop) {
+                    var done = false
+                    runOnMainSync { done = condition() }
+                    if (done) return
+                    Thread.sleep(35)
+                }
+                error("$label events=$entries error=" + controller.state.value.errorMessage)
+            }
+            await("first prepared") { observer.mediaItemCount == 2 && controller.state.value.isPlaying }
+            runOnMainSync { controller.playNext(2) }
+            await("sequential end") { observer.playbackState == Player.STATE_ENDED && entries.size >= 6 }
+            check(entries == listOf("start-A", "end-A", "start-C", "end-C", "start-B", "end-B")) { entries }
+            check(automatic == 2 && buffers == 1) { "automatic=$automatic buffers=$buffers" }
+            val stats = "automatic=$automatic buffers=$buffers events=$entries"
+            runOnMainSync {
+                controller.configure(LoopMode.ONE, LyricMode.BOTH, false)
+                controller.playTracks(items, 0)
+            }
+            await("repeat") { automatic == 3 && controller.state.value.currentIndex == 0 }
+            runOnMainSync {
+                controller.togglePlayPause()
+                controller.remove(1)
+                controller.insert(items[1], playNext = true)
+            }
+            await("edited while paused") { observer.mediaItemCount == 2 && !controller.state.value.isPlaying }
+            fun widgetButton(id: Int) {
+                runOnMainSync {
+                    val widget = PlayerWidget.render(app, controller.state.value, true)
+                    val view = widget.apply(app, android.widget.FrameLayout(app))
+                    check(view.findViewById<android.view.View>(id).performClick())
+                }
+            }
+            widgetButton(R.id.widget_next)
+            await("manual next") { controller.state.value.currentTrack?.id == "B" && controller.state.value.isPlaying }
+            widgetButton(R.id.widget_play)
+            await("widget pause") { !controller.state.value.isPlaying }
+            widgetButton(R.id.widget_play)
+            await("widget play") { controller.state.value.isPlaying }
+            widgetButton(R.id.widget_prev)
+            await("widget previous") { controller.state.value.currentTrack?.id == "A" && controller.state.value.isPlaying }
+            runOnMainSync {
+                controller.keepCurrent()
+                observer.stop()
+                observer.clearMediaItems()
+                observer.release()
+            }
+            val restored = com.lenomusic.android.playback.PlaybackController(app, app.httpClient, app.repository.lyricFetcher)
+            runOnMainSync {
+                controller.release()
+                restored.restore(point)
+                check(!restored.state.value.isPlaying && restored.state.value.positionMs == 800L)
+                restored.togglePlayPause()
+            }
+            await("resume") { restored.state.value.isPlaying && restored.state.value.positionMs >= 800L }
+            runOnMainSync { restored.togglePlayPause(); restored.release() }
+            // A separate paused player exercises gain changes without changing stored preferences.
+            val scope = CoroutineScope(Dispatchers.Main.immediate)
+            lateinit var testPlayer: ExoPlayer
+            lateinit var fader: TrackFader
+            runOnMainSync {
+                testPlayer = ExoPlayer.Builder(app).build()
+                fader = TrackFader(testPlayer, scope)
+                testPlayer.addListener(fader)
+                fader.configure(1, false)
+                testPlayer.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(File(items[0].localPath))))
+                testPlayer.prepare()
+            }
+            try {
+                await("fade start") { testPlayer.playbackState == Player.STATE_READY && testPlayer.volume == 0f }
+                for ((position, gain) in listOf(500L to 0.5f, 1000L to 1f, 1750L to 0.25f)) {
+                    runOnMainSync { testPlayer.seekTo(position) }
+                    await("gain at $position") { kotlin.math.abs(testPlayer.volume - gain) < 0.02f }
+                }
+                runOnMainSync { fader.configure(1, true) }
+                await("bypass") { testPlayer.volume == 1f }
+            } finally {
+                runOnMainSync { scope.cancel(); testPlayer.release() }
+            }
+            "$stats repeat=ok manual=ok fades=ok bypass=ok store=ok resume=ok widget=ok"
+        }
+        runOnMainSync { controller.release() }
+        dir.deleteRecursively()
+        finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+            putString("report", result.getOrElse { it.stackTraceToString() })
+        })
+    }
+
+    private fun verifyStore(app: LenoMusicApp, tracks: List<SongTrack>): com.lenomusic.android.data.ResumePoint {
+        val name = "smoke-" + java.util.UUID.randomUUID() + ".db"
+        try {
+            val first = ListeningStore(app, name)
+            val list = first.nameList(null, "Test", tracks.take(1))
+            check(!first.update(list.id) { it + tracks.first() })
+            first.update(list.id) { it + tracks.drop(1) }
+            first.nameList(list.id, "Renamed")
+            first.played(tracks[0])
+            first.played(tracks[1])
+            first.played(tracks[0])
+            first.save(PlaybackQueue(tracks, 1, LoopMode.ALL), 800L)
+            first.close()
+            val second = ListeningStore(app, name)
+            second.load()
+            check(second.playlists.value.single().name == "Renamed")
+            check(second.playlists.value.single().tracks == tracks)
+            check(second.history.value.map { it.track } == tracks.take(2))
+            second.forget(tracks[0])
+            check(second.history.value.single().track == tracks[1])
+            second.forget(null)
+            second.deleteList(list.id)
+            check(second.history.value.isEmpty() && second.playlists.value.isEmpty())
+            val saved = checkNotNull(second.restore(LoopMode.ALL))
+            check(saved.order.current == 1 && saved.order.tracks == tracks && saved.positionMs == 800L)
+            second.close()
+            return saved
+        } finally {
+            app.deleteDatabase(name)
+        }
+    }
+
+    @Volatile private var lastActivity: MainActivity? = null
+
+    override fun callActivityOnResume(activity: Activity) {
+        super.callActivityOnResume(activity)
+        if (activity is MainActivity) lastActivity = activity
+    }
+
+    private fun portraitActivity(app: LenoMusicApp): MainActivity {
+        val first = startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            as MainActivity
+        runOnMainSync { first.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        Thread.sleep(950)
+        return lastActivity ?: first
+    }
+
+    private fun previewMediaPages(app: LenoMusicApp) {
+        val activity = portraitActivity(app)
+        runOnMainSync {
+            ViewModelProvider(activity)[AppViewModel::class.java]
+                .navigateLibrary(com.lenomusic.android.ui.state.LibraryRoute.Songs)
+        }
+        Thread.sleep(4800)
+        val phrases = listOf("第一行用于测试滚动", "这是第二行", "当前句会居中显示", "逐字高亮会沿文字移动",
+            "轻点任意一句跳转", "手动滚动时暂停跟随", "稍后自动回到当前句", "本段仅用于测试")
+        val lines = phrases.mapIndexed { i, text ->
+            com.lenomusic.engine.model.LyricLine(i * 3000L, text, words = text.mapIndexed { j, ch ->
+                com.lenomusic.engine.model.LyricWord(i * 3000L + j * 250L, 250, ch.toString())
+            })
+        }
+        val sample = app.repository.localTracksFlow.value.take(5)
+        runOnMainSync {
+            activity.setContent {
+                LenoMusicTheme(classic = true) {
+                    val state = com.lenomusic.android.playback.PlaybackUiState(
+                        order = PlaybackQueue(sample, 0), durationMs = 180000, positionMs = 10200,
+                        lyricDocument = com.lenomusic.engine.model.LyricDocument(lines))
+                    com.lenomusic.android.ui.screens.DeckPlayer(
+                        state, app.usbHiResAudioManager.snapshot.value, LyricMode.ORIG, true, {}, {},
+                        {}, {}, {}, {}, {}, true, {}, {}, {}, {}, {}, {}, {}, {}, Modifier)
+                }
+            }
+        }
+        Thread.sleep(5000)
+        runOnMainSync { activity.finish() }
+    }
+
+    private fun previewDeck(app: LenoMusicApp) {
+        val activity = portraitActivity(app)
+        val tracks = runBlocking { kotlinx.coroutines.withTimeout(7000) { app.repository.localTracksFlow.first { it.isNotEmpty() } } }
+        val albums = com.lenomusic.engine.model.TrackClassifier.groupByAlbum(tracks.filter { it.playlistName.isBlank() })
+        val sample = albums.firstOrNull { it.tracks.size > 5 && it.coverUrl.isNotEmpty() }?.tracks ?: tracks
+        val controller = app.playbackController
+        runOnMainSync {
+            controller.onCheckpoint = null
+            val index = minOf(2, sample.lastIndex)
+            controller.restore(com.lenomusic.android.data.ResumePoint(PlaybackQueue(sample, index), sample[index].durationSec * 370L))
+            ViewModelProvider(activity)[AppViewModel::class.java].openNowPlaying()
+        }
+        Thread.sleep(5400)
+        runOnMainSync {
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        Thread.sleep(6300)
+        runOnMainSync { lastActivity?.finish() }
+    }
+
+    private fun previewLibrary(app: LenoMusicApp) {
+        val activity = portraitActivity(app)
+        Thread.sleep(1300)
+        val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }
+        runOnMainSync {
+            val vm = ViewModelProvider(activity)[AppViewModel::class.java]
+            activity.setContent {
+                LenoMusicTheme(classic = true) {
+                    val scroll = rememberLazyListState()
+                    LenoMusicRoot(vm, cfg.copy(classicStyle = true), libraryScroll = scroll)
+                    androidx.compose.runtime.LaunchedEffect(scroll) {
+                        kotlinx.coroutines.delay(400)
+                        scroll.animateScrollToItem(6)
+                    }
+                }
+            }
+        }
+        Thread.sleep(4800)
+        runOnMainSync { activity.finish() }
+    }
+
+    // Optional visual checks with -e preview true. No settings or library files are changed.
+    private fun previewLayouts(app: LenoMusicApp) {
+        val activity = portraitActivity(app)
+        runOnMainSync { ViewModelProvider(activity)[AppViewModel::class.java].openSettings() }
+        Thread.sleep(5000)
+        val tracks = listOf("山间的风", "北方来信", "小夜曲", "星河漫游 · 现场录音特别版", "归途").map {
+            SongTrack(it, it, "播放器测试")
+        }
+        for (classic in listOf(true, false)) {
+            runOnMainSync {
+                activity.setContent {
+                    LenoMusicTheme(classic = classic) {
+                        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                            PlaybackQueueSheet(PlaybackQueue(tracks, 1), true, {}, {}, {}, { _, _ -> }, {}, {})
+                        }
+                    }
+                }
+            }
+            Thread.sleep(5000)
+        }
+        runOnMainSync { activity.finish() }
+    }
+
+    private fun silence(dir: File, id: String): SongTrack {
+        val pcmBytes = 44100 * 2 * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(44100).putInt(88200).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(pcmBytes)
+        val file = File(dir, "$id.wav")
+        file.outputStream().use { it.write(header.array()); it.write(ByteArray(pcmBytes)) }
+        File(dir, "$id.lrc").writeText("[00:00.00]$id")
+        return SongTrack(id, id, "Test", durationSec = 2, ext = "wav", localPath = file.absolutePath)
+    }
+}

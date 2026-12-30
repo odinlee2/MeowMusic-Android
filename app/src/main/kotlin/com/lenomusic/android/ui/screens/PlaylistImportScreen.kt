@@ -44,8 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.state.PlaylistImportUiState
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.dedupe.DedupeHit
 import com.lenomusic.engine.matching.MatchTier
 import com.lenomusic.engine.playlist.ImportMatchState
@@ -77,12 +76,23 @@ fun PlaylistImportScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceCanvas)
+            .musicCanvas(colors)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         // Top App Bar
-        Row(
+        if (colors.isClassic) {
+            ClassicBar("导入歌单", onBack, trailing = {
+                if (state.rows.isNotEmpty()) ClassicKey(
+                    if (checkedCount < matchedCount) "全选" else "全不选",
+                    { onSelectAll(checkedCount < matchedCount) }
+                )
+            })
+            if (state.playlistName.isNotBlank()) {
+                Text(state.playlistName, style = MaterialTheme.typography.labelLarge, color = colors.accentText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+        } else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),

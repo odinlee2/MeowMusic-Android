@@ -6,12 +6,12 @@ import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.ContextCompat
 import com.lenomusic.android.playback.StreamCacheBridge
 import com.lenomusic.engine.dedupe.CompletedTrackRecord
-import com.lenomusic.engine.dedupe.DedupeHit
 import com.lenomusic.engine.dedupe.DownloadDeduper
 import com.lenomusic.engine.dedupe.HistoryDedupeIndex
 import com.lenomusic.engine.discovery.DiscoverPlaylistCard
@@ -53,20 +53,19 @@ import com.lenomusic.engine.tag.AudioTagPayload
 import com.lenomusic.engine.tag.AudioTagWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 data class BatchEnqueueReport(
     val enqueuedCount: Int,
@@ -108,10 +107,22 @@ class MusicRepository(
     private val downloadEngine = RangeDownloadEngine(http, lyricFetcher)
     private val playlistMatcher = PlaylistMatcher(http)
 
-    private val runningJobs = ConcurrentHashMap<String, Job>()
-    private val pausedFlags = ConcurrentHashMap<String, Boolean>()
-    @Volatile
-    private var workerSemaphore = Semaphore(4)
+    private val queueCommands = Dispatchers.IO.limitedParallelism(1)
+    private val queue = DownloadQueue(
+        scope = scope,
+        tasks = { database.tasksFlow.value },
+        save = database::upsertTask,
+        remove = database::deleteTask,
+        discard = { item ->
+            if (item.outputPath.isNotBlank()) {
+                RangeDownloadEngine.partFor(File(item.outputPath), item.taskId).delete()
+            }
+        },
+        execute = { item, stopped, update ->
+            downloadEngine.executeTask(item, downloadsDir, streamCache::reuse, stopped, update)
+        },
+        onResult = ::downloadFinished
+    )
 
     private val _localTracks = MutableStateFlow<List<SongTrack>>(emptyList())
     val localTracksFlow: StateFlow<List<SongTrack>> = _localTracks.asStateFlow()
@@ -151,7 +162,7 @@ class MusicRepository(
             return legacyPrivateDir.apply { mkdirs() }
         }
 
-    private val _storageStatus = MutableStateFlow(computeStorageStatus())
+    private val _storageStatus = MutableStateFlow(computeStorageStatus(legacyCount = 0))
     val storageStatusFlow: StateFlow<StorageStatus> = _storageStatus.asStateFlow()
 
     private fun countLegacyAudioFiles(): Int {
@@ -162,7 +173,7 @@ class MusicRepository(
             .count { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
     }
 
-    private fun computeStorageStatus(): StorageStatus {
+    private fun computeStorageStatus(legacyCount: Int = countLegacyAudioFiles()): StorageStatus {
         val pubOk = hasPublicMusicStorageAccess()
         val pub = publicMusicDir
         val leg = legacyPrivateDir
@@ -171,14 +182,18 @@ class MusicRepository(
             activePath = if (pubOk) pub.absolutePath else leg.absolutePath,
             publicPath = pub.absolutePath,
             legacyPath = leg.absolutePath,
-            legacyFileCount = countLegacyAudioFiles()
+            legacyFileCount = legacyCount
         )
     }
 
+    private val migrationLock = Mutex()
+    private val scanLock = Mutex()
+    private val libraryIndex by lazy { LibraryIndex(database.loadLibraryIndex()) }
+
     init {
         scope.launch {
-            settings.settingsFlow.collect { s ->
-                workerSemaphore = Semaphore(s.downloadWorkers.coerceIn(1, 16))
+            settings.settingsFlow.distinctUntilChangedBy { it.downloadWorkers }.collect { s ->
+                queue.resize(s.downloadWorkers)
             }
         }
         scope.launch {
@@ -212,12 +227,16 @@ class MusicRepository(
      * so tracks survive app uninstalls and signature switches.
      */
     suspend fun migrateLegacyTracksToPublicMusic(): Int = withContext(Dispatchers.IO) {
-        if (!hasPublicMusicStorageAccess()) return@withContext 0
+        migrationLock.withLock { migrateLegacyFiles() }
+    }
+
+    private fun migrateLegacyFiles(): Int {
+        if (!hasPublicMusicStorageAccess()) return 0
         val leg = legacyPrivateDir
         val pub = publicMusicDir.apply { mkdirs() }
         if (!leg.exists() || !pub.exists()) {
             _storageStatus.value = computeStorageStatus()
-            return@withContext 0
+            return 0
         }
         val legCanon = leg.canonicalPath
         val audioFiles = leg.walkTopDown()
@@ -232,42 +251,9 @@ class MusicRepository(
                 srcAudio.parentFile?.canonicalPath?.removePrefix(legCanon)?.trimStart(File.separatorChar, '/')
             }.getOrDefault("").orEmpty()
             val targetDir = if (relParent.isBlank()) pub else File(pub, relParent).apply { mkdirs() }
-            val dstAudio = File(targetDir, srcAudio.name)
-
-            val audioOk = when {
-                dstAudio.exists() && dstAudio.length() == srcAudio.length() -> {
-                    srcAudio.delete()
-                    true
-                }
-                dstAudio.exists() -> {
-                    // Preserve both if different size
-                    val altName = "${srcAudio.nameWithoutExtension} (2).${srcAudio.extension}"
-                    val altDst = File(targetDir, altName)
-                    moveFileSafely(srcAudio, altDst)
-                }
-                else -> moveFileSafely(srcAudio, dstAudio)
-            }
-
-            if (audioOk) {
-                movedCount++
-                val finalDst = if (dstAudio.exists()) dstAudio else File(targetDir, "${srcAudio.nameWithoutExtension} (2).${srcAudio.extension}")
-                if (finalDst.exists()) scannedPaths += finalDst.absolutePath
-                val stem = srcAudio.nameWithoutExtension
-                val srcParent = srcAudio.parentFile
-                if (srcParent != null) {
-                    listOf("lrc", "lrcx", "jpg", "png").forEach { ext ->
-                        val srcSide = File(srcParent, "$stem.$ext")
-                        if (srcSide.exists()) {
-                            val dstSide = File(targetDir, "$stem.$ext")
-                            if (!dstSide.exists()) {
-                                moveFileSafely(srcSide, dstSide)
-                            } else {
-                                srcSide.delete()
-                            }
-                        }
-                    }
-                }
-            }
+            val destination = migrateSong(srcAudio, targetDir) ?: continue
+            scannedPaths += destination.absolutePath
+            movedCount++
         }
 
         // Prune empty legacy folders
@@ -284,21 +270,7 @@ class MusicRepository(
         }
         _storageStatus.value = computeStorageStatus()
         refreshLocalLibrary()
-        movedCount
-    }
-
-    private fun moveFileSafely(src: File, dst: File): Boolean {
-        if (src.renameTo(dst)) return true
-        return runCatching {
-            src.copyTo(dst, overwrite = false)
-            if (dst.exists() && dst.length() == src.length()) {
-                src.delete()
-                true
-            } else {
-                dst.delete()
-                false
-            }
-        }.getOrDefault(false)
+        return movedCount
     }
 
     fun search(keyword: String, sources: Set<SourceId>, limit: Int): Flow<SearchSnapshot> {
@@ -323,26 +295,22 @@ class MusicRepository(
         enabledSources = enabledSources
     )
 
-    fun refreshLocalLibrary() {
-        scope.launch {
-            val scanned = scanLocalAudioFiles()
-            _localTracks.value = scanned
-            val langMap = scanned.associate { track ->
-                val audio = File(track.localPath)
-                val lrcSample = File(audio.parentFile, "${audio.nameWithoutExtension}.lrc")
-                    .takeIf { it.exists() }
-                    ?.let { f -> runCatching { f.readText(Charsets.UTF_8).take(800) }.getOrDefault("") }
-                    .orEmpty()
-                (track.localPath.ifBlank { track.uniqueKey }) to TrackClassifier.detectLanguage(track, lrcSample)
-            }
-            _trackLanguages.value = langMap
-        }
+    fun refreshLocalLibrary(force: Boolean = false) {
+        scope.launch { updateLibrary(force = force) }
+    }
+
+    private suspend fun updateLibrary(paths: List<File>? = null, force: Boolean = false) = scanLock.withLock {
+        val entries = scanLocalAudioFiles(paths, force)
+        _trackLanguages.value = entries.associate { it.track.localPath to it.language }
+        _localTracks.value = entries.map { it.track }
     }
 
     private val embeddedCoverCacheDir: File
         get() = File(context.cacheDir, "embedded_covers").apply { mkdirs() }
 
-    private fun scanLocalAudioFiles(): List<SongTrack> {
+    private fun scanLocalAudioFiles(paths: List<File>?, force: Boolean): List<IndexedSong> {
+        val started = android.os.SystemClock.elapsedRealtime()
+        var extracted = 0
         val roots = buildList {
             val pub = publicMusicDir
             if (pub.exists() && pub.canRead()) add(pub)
@@ -351,14 +319,13 @@ class MusicRepository(
         }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
 
         val rootCanons = roots.map { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-        val files = roots.flatMap { root ->
+        val files = paths ?: roots.flatMap { root ->
             root.walkTopDown()
                 .onEnter { sub -> sub == root || !sub.name.startsWith('.') }
                 .filter { it.isFile && !it.name.startsWith('.') && !it.name.startsWith('@') && FormatUtils.isPlayableFormat(it.extension) }
                 .toList()
         }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-            .sortedByDescending { it.lastModified() }
-        val dir = downloadsDir
+
 
         fun detectPlaylistFromPath(audioFile: File): String {
             val fCanon = runCatching { audioFile.canonicalPath }.getOrDefault(audioFile.absolutePath)
@@ -378,11 +345,12 @@ class MusicRepository(
         // Index download history by outputPath and title+artist as cover/source fallback
         val historyEntries = database.historyFlow.value
         val historyByPath = historyEntries.associateBy { it.outputPath }
-        val historyTracksByTitle = historyEntries.mapNotNull { entry ->
+        val historyTracksByTitle by lazy { historyEntries.mapNotNull { entry ->
             database.decodeTrack(entry.trackJson)?.let { "${entry.title.lowercase()}|${entry.artist.lowercase()}" to it }
-        }.toMap()
+        }.toMap() }
 
-        return files.map { file ->
+        fun extract(file: File): SongTrack {
+            extracted++
             val stem = file.nameWithoutExtension
             val sepIdx = stem.lastIndexOf(" - ")
             val parsedName = if (sepIdx > 0) stem.substring(0, sepIdx).trim() else stem
@@ -392,6 +360,9 @@ class MusicRepository(
             var artist = parsedArtist
             var album = ""
             var durationSec = 0
+            val parentFolder = file.parentFile
+            val sidecarCover = File(parentFolder, "$stem.jpg").takeIf { it.length() > 128 }
+                ?: File(parentFolder, "$stem.png").takeIf { it.length() > 128 }
             var embeddedArt: ByteArray? = null
 
             runCatching {
@@ -406,7 +377,7 @@ class MusicRepository(
                         ?.takeIf { it.isNotBlank() }?.let { album = it }
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.let { durationSec = (it / 1000L).toInt() }
-                    embeddedArt = retriever.embeddedPicture
+                    if (sidecarCover == null) embeddedArt = retriever.embeddedPicture
                 } finally {
                     retriever.release()
                 }
@@ -416,18 +387,12 @@ class MusicRepository(
             val historyTrack = historyEntry?.let { database.decodeTrack(it.trackJson) }
                 ?: historyTracksByTitle["${title.lowercase()}|${artist.lowercase()}"]
 
-            // 1. Standalone sidecar cover (.jpg / .png) in same folder as audio
-            val parentFolder = file.parentFile ?: dir
-            val sidecarCover = File(parentFolder, "${file.nameWithoutExtension}.jpg").takeIf { it.exists() && it.length() > 128 }
-                ?: File(parentFolder, "${file.nameWithoutExtension}.png").takeIf { it.exists() && it.length() > 128 }
-
-            // 2. Extract embedded artwork from FLAC/MP3 tags into cache for fast Coil + MediaSession loading
             val coverUri = when {
                 sidecarCover != null -> Uri.fromFile(sidecarCover).toString()
                 embeddedArt != null && embeddedArt!!.size > 128 -> {
-                    val keyHash = "${file.name}_${file.lastModified()}".hashCode().toUInt().toString(16)
+                    val keyHash = UUID.nameUUIDFromBytes(embeddedArt!!)
                     val cached = File(embeddedCoverCacheDir, "$keyHash.jpg")
-                    if (!cached.exists() || cached.length() != embeddedArt!!.size.toLong()) {
+                    if (force || !cached.exists() || cached.length() != embeddedArt!!.size.toLong() || cached.lastModified() < file.lastModified()) {
                         runCatching { cached.writeBytes(embeddedArt!!) }
                     }
                     if (cached.exists() && cached.length() > 128) Uri.fromFile(cached).toString() else ""
@@ -436,7 +401,7 @@ class MusicRepository(
                 else -> ""
             }
 
-            SongTrack(
+            return SongTrack(
                 id = historyTrack?.id?.ifBlank { file.name } ?: file.name,
                 name = title,
                 artist = artist.ifBlank { "本地曲目" },
@@ -451,6 +416,17 @@ class MusicRepository(
                 probeState = ProbeState.READY
             )
         }
+        val entries = libraryIndex.update(files, fullTree = paths == null, force = force,
+            validCover = { url ->
+                !url.startsWith("file:") || url.toUri().path?.let { File(it).length() > 128 } == true
+            },
+            extract = ::extract, persist = database::updateLibraryIndex
+        )
+        if (paths == null) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            android.util.Log.i("MeowLibrary", "tracks=${entries.size} extracted=$extracted elapsedMs=$elapsed")
+        }
+        return entries
     }
 
     fun buildDedupeIndex(): HistoryDedupeIndex {
@@ -485,30 +461,34 @@ class MusicRepository(
         track: SongTrack,
         optionsOverride: DownloadOptions? = null,
         forceRedownload: Boolean = false
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean {
         val cfg = settings.settingsFlow.first()
         val opts = optionsOverride ?: cfg.toDownloadOptions()
-        if (!forceRedownload && !opts.lyricOnly && cfg.dedupeBeforeDownload) {
-            val hit = DownloadDeduper.checkHit(
-                index = buildDedupeIndex(),
-                title = track.name,
-                artist = track.artist,
-                sourceId = track.source.id,
-                songId = track.id
-            )
-            if (hit != DedupeHit.NONE) return@withContext false
+        return enqueue(listOf(track), cfg.dedupeBeforeDownload && !forceRedownload) { opts }.enqueuedCount > 0
+    }
+
+    private suspend fun enqueue(
+        tracks: List<SongTrack>,
+        smart: Boolean,
+        options: (Int) -> DownloadOptions
+    ): BatchEnqueueReport = withContext(queueCommands) {
+        if (tracks.isEmpty()) return@withContext BatchEnqueueReport(0, 0)
+        val first = options(0)
+        val seen = QueueDedupe(database.tasksFlow.value, first.playlistName, first.lyricOnly,
+            if (smart && !first.lyricOnly) buildDedupeIndex() else null)
+        var count = 0
+        tracks.forEachIndexed { index, track ->
+            if (seen.accept(track)) {
+                queue.submit(DownloadTaskItem(
+                    taskId = UUID.randomUUID().toString(),
+                    track = track,
+                    options = options(index),
+                    totalBytes = track.sizeBytes
+                ))
+                count++
+            }
         }
-        val taskId = UUID.randomUUID().toString()
-        val item = DownloadTaskItem(
-            taskId = taskId,
-            track = track,
-            options = opts,
-            status = DownloadStatus.QUEUED,
-            totalBytes = track.sizeBytes
-        )
-        database.upsertTask(item)
-        launchDownloadWorker(item)
-        true
+        BatchEnqueueReport(count, tracks.size - count)
     }
 
     fun enqueueDownload(
@@ -527,46 +507,16 @@ class MusicRepository(
         folderModeOverride: DownloadFolderMode? = null,
         playlistName: String = "",
         forceRedownload: Boolean = false
-    ): BatchEnqueueReport = withContext(Dispatchers.IO) {
+    ): BatchEnqueueReport {
         val cfg = settings.settingsFlow.first()
-        val dedupeIdx = if (!forceRedownload && !lyricOnly && cfg.dedupeBeforeDownload) {
-            buildDedupeIndex()
-        } else null
-
-        var enqueued = 0
-        var skipped = 0
-        tracks.forEachIndexed { idx, track ->
-            if (dedupeIdx != null) {
-                val hit = DownloadDeduper.checkHit(
-                    index = dedupeIdx,
-                    title = track.name,
-                    artist = track.artist,
-                    sourceId = track.source.id,
-                    songId = track.id
-                )
-                if (hit != DedupeHit.NONE) {
-                    skipped++
-                    return@forEachIndexed
-                }
-            }
-            val opts = cfg.toDownloadOptions(
+        return enqueue(tracks, cfg.dedupeBeforeDownload && !forceRedownload) { idx ->
+            cfg.toDownloadOptions(
                 lyricOnly = lyricOnly,
                 folderModeOverride = folderModeOverride,
                 playlistName = playlistName,
                 trackNumber = if (playlistName.isNotBlank()) idx + 1 else 0
             )
-            val item = DownloadTaskItem(
-                taskId = UUID.randomUUID().toString(),
-                track = track,
-                options = opts,
-                status = DownloadStatus.QUEUED,
-                totalBytes = track.sizeBytes
-            )
-            database.upsertTask(item)
-            launchDownloadWorker(item)
-            enqueued++
         }
-        BatchEnqueueReport(enqueuedCount = enqueued, skippedDuplicateCount = skipped)
     }
 
     fun enqueueBatch(
@@ -794,81 +744,54 @@ class MusicRepository(
         }
 
     fun pauseTask(taskId: String) {
-        pausedFlags[taskId] = true
-        runningJobs.remove(taskId)?.cancel()
-        val existing = database.tasksFlow.value.firstOrNull { it.taskId == taskId } ?: return
-        database.upsertTask(
-            existing.copy(
-                status = DownloadStatus.PAUSED,
-                speedBytesPerSec = 0L,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
+        scope.launch(queueCommands) { queue.stop(taskId, cancel = false) }
     }
 
     fun resumeTask(taskId: String) {
-        val existing = database.tasksFlow.value.firstOrNull { it.taskId == taskId } ?: return
-        pausedFlags.remove(taskId)
-        val queued = existing.copy(
-            status = DownloadStatus.QUEUED,
-            errorMessage = "",
-            updatedAtMs = System.currentTimeMillis()
-        )
-        database.upsertTask(queued)
-        launchDownloadWorker(queued)
+        scope.launch(queueCommands) { queue.resume(taskId) }
     }
 
     fun pauseAll() {
-        database.tasksFlow.value
-            .filter { it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RESOLVING, DownloadStatus.DOWNLOADING) }
-            .forEach { pauseTask(it.taskId) }
+        scope.launch(queueCommands) { queue.pauseAll() }
     }
 
     fun resumeAll() {
-        database.tasksFlow.value
-            .filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED }
-            .forEach { resumeTask(it.taskId) }
+        scope.launch(queueCommands) { queue.resumeAll() }
     }
 
     fun cancelTask(taskId: String, deletePartialFile: Boolean = false) {
-        pausedFlags[taskId] = true
-        runningJobs.remove(taskId)?.cancel()
-        val existing = database.tasksFlow.value.firstOrNull { it.taskId == taskId }
-        if (deletePartialFile && existing != null && existing.outputPath.isNotBlank()) {
-            File("${existing.outputPath}.part").delete()
-        }
-        database.deleteTask(taskId)
+        scope.launch(queueCommands) { queue.stop(taskId, cancel = true, deletePartial = deletePartialFile) }
     }
 
-    private fun launchDownloadWorker(initialItem: DownloadTaskItem) {
-        val job = scope.launch {
-            workerSemaphore.withPermit {
-                if (pausedFlags[initialItem.taskId] == true) return@withPermit
-                val preCached = streamCache.findReusablePart(initialItem.track)
-                val result = downloadEngine.executeTask(
-                    initialTask = initialItem,
-                    outputDir = downloadsDir,
-                    preCachedPartFile = preCached,
-                    isPausedOrCancelled = { pausedFlags[initialItem.taskId] == true },
-                    onUpdate = { updated -> database.upsertTask(updated) }
-                )
-                if (result.status == DownloadStatus.COMPLETED) {
-                    database.recordHistory(result)
-                    database.deleteTask(result.taskId)
-                    if (result.outputPath.isNotBlank()) {
-                        runCatching {
-                            MediaScannerConnection.scanFile(context, arrayOf(result.outputPath), null, null)
-                        }
-                    }
-                    _storageStatus.value = computeStorageStatus()
-                    refreshLocalLibrary()
-                } else if (result.status == DownloadStatus.FAILED) {
-                    database.recordHistory(result)
-                }
-            }
-            runningJobs.remove(initialItem.taskId)
+    private fun downloadFinished(result: DownloadTaskItem) {
+        if (result.status == DownloadStatus.FAILED) {
+            database.recordHistory(result)
+            return
         }
-        runningJobs[initialItem.taskId] = job
+        if (result.status != DownloadStatus.COMPLETED) return
+        if (result.outputPath.isNotBlank()) database.recordHistory(result)
+        database.deleteTask(result.taskId)
+        scope.launch {
+            if (result.outputPath.isNotBlank()) {
+                runCatching {
+                    MediaScannerConnection.scanFile(context, arrayOf(result.outputPath), null, null)
+                }
+                val audio = File(result.outputPath)
+                updateLibrary(listOf(audio), force = true)
+                if (!hasPublicMusicStorageAccess()) {
+                    val prefix = legacyPrivateDir.absolutePath + File.separator
+                    _storageStatus.value = computeStorageStatus(_localTracks.value.count {
+                        it.localPath.startsWith(prefix)
+                    })
+                }
+            } else if (result.lyricPath.isNotBlank()) {
+                val lyric = File(result.lyricPath)
+                val audio = _localTracks.value.map { File(it.localPath) }.filter {
+                    it.parentFile == lyric.parentFile && it.nameWithoutExtension == lyric.nameWithoutExtension
+                }
+                if (audio.isNotEmpty()) updateLibrary(audio, force = true)
+            }
+        }
     }
 
     suspend fun deleteLocalTrack(track: SongTrack): Boolean = withContext(Dispatchers.IO) {
@@ -882,7 +805,7 @@ class MusicRepository(
             File(parent, "$stem.lrcx").delete()
             File(parent, "$stem.jpg").delete()
         }
-        refreshLocalLibrary()
+        updateLibrary(listOf(audio))
         deleted
     }
 
@@ -1001,6 +924,7 @@ class MusicRepository(
                 if (ok) updated++
             }
         }
+        if (updated > 0) refreshLocalLibrary()
         updated
     }
 }

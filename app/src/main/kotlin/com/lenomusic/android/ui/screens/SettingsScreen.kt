@@ -47,9 +47,9 @@ import com.lenomusic.android.data.AppSettings
 import com.lenomusic.android.data.StorageStatus
 import com.lenomusic.android.playback.AudioOutputMode
 import com.lenomusic.android.playback.AudioPathSnapshot
+import com.lenomusic.android.playback.bypassFades
 import com.lenomusic.android.ui.components.MetaBadge
-import com.lenomusic.android.ui.theme.LenoRadii
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.FileConflictPolicy
 import com.lenomusic.engine.model.LyricMode
@@ -66,6 +66,7 @@ fun SettingsScreen(
     storageStatus: StorageStatus,
     onBack: () -> Unit,
     onToggleSource: (SourceId) -> Unit,
+    onSetClassicStyle: (Boolean) -> Unit,
     onSetLimit: (Int) -> Unit,
     onSetDedupeSearch: (Boolean) -> Unit,
     onSetWorkers: (Int) -> Unit,
@@ -79,6 +80,8 @@ fun SettingsScreen(
     onSetNameTemplate: (String) -> Unit,
     onSetPathTemplate: (String) -> Unit,
     onSetDedupeBeforeDownload: (Boolean) -> Unit,
+    onSetFade: (Int) -> Unit,
+    onSetPrebuffer: (Boolean) -> Unit,
     onSetKeepStreamCache: (Boolean) -> Unit,
     onSetUsbDirectBypass: (Boolean) -> Unit,
     onRequestUsbPermission: () -> Unit,
@@ -90,6 +93,8 @@ fun SettingsScreen(
     onRefreshUsbStatus: () -> Unit,
     onRequestPublicStorageAccess: () -> Unit,
     onMigrateLegacyTracks: () -> Unit,
+    previewCacheBytes: Long,
+    onSetPreviewCacheMb: (Int) -> Unit,
     onClearStreamCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -98,11 +103,11 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceCanvas)
+            .musicCanvas(colors)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        Row(
+        if (colors.isClassic) ClassicBar("设置", onBack) else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -122,6 +127,45 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item("appearance") {
+                AppearancePicker(settings.classicStyle, onSetClassicStyle)
+            }
+
+            item("transitions") {
+                SettingsGroup(title = "连续播放") {
+                    Text("淡入淡出", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                    val seconds = listOf(0, 1, 2, 3, 5)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        seconds.forEachIndexed { index, value ->
+                            SegmentedButton(
+                                selected = settings.fadeSeconds == value,
+                                onClick = { onSetFade(value) },
+                                shape = SegmentedButtonDefaults.itemShape(index, seconds.size),
+                                icon = {},
+                                label = { Text(if (value == 0) "关闭" else "$value 秒", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    val direct = audioPath.bypassFades
+                    Text(
+                        when {
+                            direct -> "当前输出保留原始音量，暂不应用淡入淡出。"
+                            settings.fadeSeconds == 0 -> "本地歌曲自动预缓冲。听现场专辑时可保持关闭，保留曲目间的自然衔接。"
+                            else -> "每首歌开头渐强、结尾渐弱。USB 直通和固定数字音量时自动停用。"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = colors.hairline)
+                    SwitchRow(
+                        title = "提前缓冲在线歌曲",
+                        subtitle = "在当前歌曲最后 20 秒加载下一首，可能额外使用移动数据。",
+                        checked = settings.prebufferOnline,
+                        onCheckedChange = onSetPrebuffer
+                    )
+                }
+            }
+
             // Section 0: Hi-Res USB Exclusive DAC & 64-bit DSP (Scheme B)
             item {
                 SettingsGroup(title = "USB 独占直通与 64-bit DSP（Hi-Res）") {
@@ -575,7 +619,7 @@ fun SettingsScreen(
 
                     SwitchRow(
                         title = "边下边播自动保留到已下载曲库",
-                        subtitle = "关闭时仅作临时试听缓存，不占用本地曲库空间；开启后试听即自动落盘",
+                        subtitle = "开启后自动加入下载队列，优先复用已缓存的开头片段。关闭后只保留临时缓存。",
                         checked = settings.keepStreamCacheAsDownload,
                         onCheckedChange = onSetKeepStreamCache
                     )
@@ -623,18 +667,34 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                     }
+                    Text("试听缓存上限", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                    val limits = listOf(100, 300, 512, 1024)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        limits.forEachIndexed { index, mb ->
+                            SegmentedButton(
+                                selected = settings.previewCacheMb == mb,
+                                onClick = { onSetPreviewCacheMb(mb) },
+                                shape = SegmentedButtonDefaults.itemShape(index, limits.size),
+                                icon = {},
+                                label = { Text(if (mb == 1024) "1 GB" else "$mb MB", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Text("超过上限时优先清理最久没听的片段，不影响已下载的歌曲。",
+                        style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = onClearStreamCache,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().height(44.dp)
                     ) {
-                        Text("清理临时试听缓存")
+                        Text("清理试听缓存 · " + com.lenomusic.engine.model.FormatUtils.formatSize(previewCacheBytes).ifBlank { "0 B" })
                     }
                     Spacer(Modifier.height(12.dp))
                     HorizontalDivider(color = colors.hairline)
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "MeowMusic（喵喵音乐）外观与字号自动跟随 Android 系统设置（深浅色模式、系统字体缩放与减弱动画）。本应用仅用于个人学习试听与本地曲库管理，不内置任何版权音频。",
+                        text = "MeowMusic（喵喵音乐）支持现代简约与经典拟物两种风格。本应用仅用于个人学习试听与本地曲库管理，不内置任何版权音频。",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary
                     )
@@ -659,9 +719,9 @@ private fun SettingsGroup(
             modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
         )
         Surface(
-            shape = RoundedCornerShape(LenoRadii.card),
+            shape = RoundedCornerShape(if (colors.isClassic) 11.dp else LenoRadii.card),
             color = colors.surfaceCard,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().classicGroup(colors.isClassic)
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 content()
@@ -689,7 +749,7 @@ private fun SwitchRow(
             Spacer(Modifier.height(2.dp))
             Text(text = subtitle, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
         }
-        Switch(
+        if (colors.isClassic) ClassicSwitch(checked, title, onCheckedChange) else Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedThumbColor = colors.surfaceCard, checkedTrackColor = colors.signalSuccess)

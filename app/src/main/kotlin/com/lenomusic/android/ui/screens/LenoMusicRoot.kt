@@ -7,7 +7,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,8 +71,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import android.app.Activity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +91,7 @@ import com.lenomusic.android.ui.components.LivingTrackCapsule
 import com.lenomusic.android.ui.state.AppViewModel
 import com.lenomusic.android.ui.state.LibraryRoute
 import com.lenomusic.android.ui.state.RootTab
-import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.model.DownloadStatus
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.TrackClassifier
@@ -85,6 +106,8 @@ import com.lenomusic.engine.model.TrackLanguage
 @Composable
 fun LenoMusicRoot(
     viewModel: AppViewModel,
+    settings: com.lenomusic.android.data.AppSettings,
+    libraryScroll: LazyListState = rememberLazyListState(),
     onRequestPublicStorageAccess: () -> Unit = {}
 ) {
     val colors = LenoTheme.colors
@@ -94,7 +117,6 @@ fun LenoMusicRoot(
     val downloadsSeg by viewModel.downloadsSegment.collectAsStateWithLifecycle()
     val downloadsCategory by viewModel.downloadsCategory.collectAsStateWithLifecycle()
     val searchViewMode by viewModel.searchViewMode.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val dspStore by viewModel.dspStore.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val audioPath by viewModel.audioPath.collectAsStateWithLifecycle()
@@ -137,6 +159,35 @@ fun LenoMusicRoot(
         tasks.count { it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RESOLVING, DownloadStatus.DOWNLOADING, DownloadStatus.TAGGING) }
     }
 
+    val viewport = LocalWindowInfo.current.containerSize
+    val landscape = viewport.width > viewport.height
+    val overlay = showSettings || showDspStudio || showLibraryTools || showPlaylistImport ||
+        inspectTrack != null || deleteCandidate != null
+    var openWall by rememberSaveable { mutableStateOf(false) }
+    var dismissed by remember(landscape) { mutableStateOf(false) }
+    val libraryFront = activeTab == RootTab.LIBRARY &&
+        (libraryRoute == LibraryRoute.Home || libraryRoute == LibraryRoute.Albums)
+    val automatic = landscape && !dismissed && (libraryFront || showNowPlaying)
+    val wallAlbums = remember(localTracks) {
+        TrackClassifier.groupByAlbum(localTracks.filter { it.playlistName.isBlank() })
+    }
+    val wallVisible = !overlay && (openWall || automatic) && wallAlbums.isNotEmpty()
+    val openAlbumWall: () -> Unit = { openWall = true }
+    val closeAlbumWall: () -> Unit = { openWall = false; dismissed = true }
+
+    val view = LocalView.current
+    val window = (view.context as? Activity)?.window
+    if (window != null) {
+        val darkStage = wallVisible || (showNowPlaying && !showSettings && !showDspStudio)
+        SideEffect {
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !colors.isDark && !darkStage
+                isAppearanceLightNavigationBars = !colors.isDark && !darkStage &&
+                    (!colors.isClassic || showSettings || showDspStudio || showPlaylistImport || showLibraryTools)
+            }
+        }
+    }
+
     // Predictive Back handling for overlays and nested Library/Discover pages
     BackHandler(
         enabled = showDspStudio || showNowPlaying || showSettings || showPlaylistImport || showLibraryTools ||
@@ -155,7 +206,7 @@ fun LenoMusicRoot(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(colors.surfaceCanvas)) {
-        val isExpanded = maxWidth >= 600.dp
+        val isExpanded = maxWidth >= 600.dp && maxHeight >= 560.dp
 
         if (isExpanded) {
             // Tablet / Unfolded Split Layout
@@ -197,6 +248,8 @@ fun LenoMusicRoot(
                         TabContentHost(
                             activeTab = activeTab,
                             libraryRoute = libraryRoute,
+                            libraryScroll = libraryScroll,
+                            openAlbumWall = openAlbumWall,
                             downloadsSeg = downloadsSeg,
                             downloadsCategory = downloadsCategory,
                             historyFilter = historyFilter,
@@ -229,6 +282,7 @@ fun LenoMusicRoot(
                                 audioPath = audioPath,
                                 lyricMode = settings.lyricMode,
                                 isFavorite = playback.currentTrack?.uniqueKey in favorites,
+                                onWall = openAlbumWall.takeIf { wallAlbums.isNotEmpty() },
                                 showDismissHeader = false,
                                 onDismiss = {},
                                 onTogglePlayPause = viewModel::togglePlayPause,
@@ -245,7 +299,11 @@ fun LenoMusicRoot(
                                 onToggleDspBypass = viewModel::setDspBitPerfectBypass,
                                 onOpenDspStudio = viewModel::openDspStudio,
                                 onSetCurrentVolume = viewModel::setCurrentDeviceVolume,
-                                onSelectQueueIndex = { idx -> viewModel.playFromList(playback.queue, idx) }
+                                onSelectQueueIndex = viewModel::selectQueueTrack,
+                                onQueueNext = viewModel::playQueueNext,
+                                onMove = viewModel::moveQueueTrack,
+                                onRemove = viewModel::removeQueueTrack,
+                                onKeepCurrent = viewModel::keepCurrentTrack
                             )
                         } else {
                             Box(
@@ -267,7 +325,7 @@ fun LenoMusicRoot(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.surfaceCanvas)
+                            .background(if (colors.isClassic) Color.Black else colors.surfaceCanvas)
                             .navigationBarsPadding()
                     ) {
                         if (playback.currentTrack != null && !searchState.multiSelectMode) {
@@ -278,7 +336,9 @@ fun LenoMusicRoot(
                                 onNext = viewModel::nextTrack
                             )
                         }
-                        NavigationBar(
+                        if (colors.isClassic) {
+                            ClassicTabs(activeTab, activeDownloadCount, viewModel::selectTab)
+                        } else NavigationBar(
                             containerColor = colors.surfaceCard,
                             tonalElevation = 0.dp
                         ) {
@@ -309,6 +369,8 @@ fun LenoMusicRoot(
                     TabContentHost(
                         activeTab = activeTab,
                         libraryRoute = libraryRoute,
+                        libraryScroll = libraryScroll,
+                        openAlbumWall = openAlbumWall,
                         downloadsSeg = downloadsSeg,
                         downloadsCategory = downloadsCategory,
                         historyFilter = historyFilter,
@@ -345,6 +407,7 @@ fun LenoMusicRoot(
                 audioPath = audioPath,
                 lyricMode = settings.lyricMode,
                 isFavorite = playback.currentTrack?.uniqueKey in favorites,
+                onWall = openAlbumWall.takeIf { wallAlbums.isNotEmpty() },
                 showDismissHeader = true,
                 onDismiss = viewModel::closeNowPlaying,
                 onTogglePlayPause = viewModel::togglePlayPause,
@@ -361,7 +424,23 @@ fun LenoMusicRoot(
                 onToggleDspBypass = viewModel::setDspBitPerfectBypass,
                 onOpenDspStudio = viewModel::openDspStudio,
                 onSetCurrentVolume = viewModel::setCurrentDeviceVolume,
-                onSelectQueueIndex = { idx -> viewModel.playFromList(playback.queue, idx) }
+                onSelectQueueIndex = viewModel::selectQueueTrack,
+                onQueueNext = viewModel::playQueueNext,
+                onMove = viewModel::moveQueueTrack,
+                onRemove = viewModel::removeQueueTrack,
+                onKeepCurrent = viewModel::keepCurrentTrack
+            )
+        }
+
+        if (wallVisible) {
+            AlbumWall(
+                albums = wallAlbums, current = playback.currentTrack, playing = playback.isPlaying,
+                close = closeAlbumWall, onPlay = viewModel::playFromList,
+                toggle = viewModel::togglePlayPause, previous = viewModel::previousTrack, next = viewModel::nextTrack,
+                showPlayer = {
+                    closeAlbumWall()
+                    viewModel.openNowPlaying()
+                }
             )
         }
 
@@ -377,6 +456,7 @@ fun LenoMusicRoot(
                 storageStatus = storageStatus,
                 onBack = viewModel::closeSettings,
                 onToggleSource = viewModel::toggleSource,
+                onSetClassicStyle = viewModel::setClassicStyle,
                 onSetLimit = viewModel::setLimitPerSource,
                 onSetDedupeSearch = viewModel::setDedupeSearchResults,
                 onSetWorkers = viewModel::setDownloadWorkers,
@@ -390,6 +470,8 @@ fun LenoMusicRoot(
                 onSetNameTemplate = viewModel::setNameTemplate,
                 onSetPathTemplate = viewModel::setPathTemplate,
                 onSetDedupeBeforeDownload = viewModel::setDedupeBeforeDownload,
+                onSetFade = viewModel::setFade,
+                onSetPrebuffer = viewModel::setPrebuffer,
                 onSetKeepStreamCache = viewModel::setKeepStreamCache,
                 onSetUsbDirectBypass = viewModel::setUsbDirectBypass,
                 onRequestUsbPermission = viewModel::requestUsbExclusivePermission,
@@ -401,6 +483,8 @@ fun LenoMusicRoot(
                 onRefreshUsbStatus = viewModel::refreshUsbAudioStatus,
                 onRequestPublicStorageAccess = onRequestPublicStorageAccess,
                 onMigrateLegacyTracks = viewModel::migrateLegacyTracksNow,
+                previewCacheBytes = viewModel.previewCacheBytes.collectAsStateWithLifecycle().value,
+                onSetPreviewCacheMb = viewModel::setPreviewCacheMb,
                 onClearStreamCache = viewModel::clearStreamCache
             )
         }
@@ -474,12 +558,24 @@ fun LenoMusicRoot(
     }
 
     // Track Details & Actions BottomSheet (Medium detent progressive disclosure)
+    val addTrack = remember { androidx.compose.runtime.mutableStateOf<SongTrack?>(null) }
+    addTrack.value?.let { track ->
+        ChoosePersonalList(viewModel, listOf(track)) { addTrack.value = null }
+    }
     inspectTrack?.let { track ->
         ModalBottomSheet(onDismissRequest = viewModel::closeTrackDetails) {
             TrackDetailSheetContent(
                 track = track,
                 alternates = inspectAlternates,
                 isFavorite = track.uniqueKey in favorites,
+                onAddToList = {
+                    viewModel.closeTrackDetails()
+                    addTrack.value = track
+                },
+                onQueue = { next ->
+                    viewModel.addToQueue(track, next)
+                    viewModel.closeTrackDetails()
+                },
                 onJumpToAlbum = {
                     viewModel.closeTrackDetails()
                     viewModel.jumpToAlbumOf(track)
@@ -539,6 +635,29 @@ fun LenoMusicRoot(
 }
 
 @Composable
+private fun ClassicTabs(activeTab: RootTab, downloads: Int, select: (RootTab) -> Unit) {
+    Row(Modifier.fillMaxWidth().background(classicTabGlass).selectableGroup().padding(4.dp)) {
+        RootTab.entries.forEach { tab ->
+            val selected = activeTab == tab
+            val tint = if (selected) Color(0xFF6FCEFF) else Color(0xFFCCCCD1)
+            Column(
+                Modifier.weight(1f).background(
+                    if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                    RoundedCornerShape(6.dp)
+                ).selectable(selected, role = Role.Tab) { select(tab) }.padding(vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                CompositionLocalProvider(LocalContentColor provides tint) {
+                    TabIconWithBadge(tab, downloads)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(tab.label, color = if (selected) Color.White else tint, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
 private fun TabIconWithBadge(tab: RootTab, activeDownloads: Int) {
     val icon: ImageVector = when (tab) {
         RootTab.LIBRARY -> Icons.Rounded.LibraryMusic
@@ -559,6 +678,8 @@ private fun TabIconWithBadge(tab: RootTab, activeDownloads: Int) {
 private fun TabContentHost(
     activeTab: RootTab,
     libraryRoute: LibraryRoute,
+    libraryScroll: LazyListState,
+    openAlbumWall: () -> Unit,
     downloadsSeg: com.lenomusic.android.ui.state.DownloadsSegment,
     downloadsCategory: com.lenomusic.android.ui.state.DownloadsCategory,
     historyFilter: com.lenomusic.android.ui.state.HistoryFilter,
@@ -582,7 +703,10 @@ private fun TabContentHost(
 ) {
     when (activeTab) {
         RootTab.LIBRARY -> LibraryScreen(
+            viewModel = viewModel,
             route = libraryRoute,
+            homeScroll = libraryScroll,
+            openAlbumWall = openAlbumWall,
             localTracks = localTracks,
             trackLanguages = trackLanguages,
             favorites = favorites,
@@ -700,6 +824,8 @@ private fun TrackDetailSheetContent(
     track: SongTrack,
     alternates: List<SongTrack>,
     isFavorite: Boolean,
+    onAddToList: () -> Unit,
+    onQueue: (Boolean) -> Unit,
     onJumpToAlbum: () -> Unit,
     onJumpToArtist: () -> Unit,
     onDownloadAudio: () -> Unit,
@@ -715,6 +841,7 @@ private fun TrackDetailSheetContent(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
+            .verticalScroll(rememberScrollState())
             .padding(bottom = 28.dp)
     ) {
         Text(text = track.name, style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
@@ -743,6 +870,9 @@ private fun TrackDetailSheetContent(
         Spacer(Modifier.height(14.dp))
         HorizontalDivider(color = colors.hairline)
 
+        SheetActionRow(Icons.Rounded.LibraryMusic, "添加到歌单", onClick = onAddToList)
+        SheetActionRow(Icons.Rounded.SkipNext, "下一首播放", onClick = { onQueue(true) })
+        SheetActionRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入队尾", onClick = { onQueue(false) })
         SheetActionRow(
             icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
             label = if (isFavorite) "取消收藏" else "加入收藏",

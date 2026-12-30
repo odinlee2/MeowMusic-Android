@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.lenomusic.android.ui.theme.LenoRadii
 import com.lenomusic.android.ui.theme.LenoTheme
+import com.lenomusic.android.ui.theme.classicCover
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
 
@@ -88,7 +89,8 @@ fun SongRowItem(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(LenoRadii.rowArt))
+                .classicCover(colors.isClassic)
+                .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else LenoRadii.rowArt))
                 .background(colors.chipContainer),
             contentAlignment = Alignment.Center
         ) {

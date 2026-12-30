@@ -107,6 +107,8 @@ sealed interface LibraryRoute {
     data object Home : LibraryRoute
     data object Songs : LibraryRoute
     data object Playlists : LibraryRoute
+    data object ListeningHistory : LibraryRoute
+    data class Personal(val id: String) : LibraryRoute
     data object Albums : LibraryRoute
     data object Artists : LibraryRoute
     data object Languages : LibraryRoute
@@ -245,28 +247,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val albumCompletionJobs = mutableMapOf<String, Job>()
 
     init {
-        viewModelScope.launch {
-            settings.collect { cfg ->
-                playback.setLoopMode(cfg.loopMode)
-            }
-        }
         app.usbHiResAudioManager.onVolumeRestoredNotice = { notice ->
             _snackbarMessages.tryEmit(notice)
-        }
-        playback.onTrackPlayed = { track ->
-            viewModelScope.launch(Dispatchers.IO) {
-                database.recordTrackPlayEvent(track, incrementPlay = true)
-            }
-        }
-        playback.onTrackCompleted = { track ->
-            viewModelScope.launch(Dispatchers.IO) {
-                database.recordTrackPlayEvent(track, incrementCompleted = true)
-            }
-        }
-        playback.onTrackSkipped = { track ->
-            viewModelScope.launch(Dispatchers.IO) {
-                database.recordTrackPlayEvent(track, incrementSkip = true)
-            }
         }
     }
 
@@ -287,11 +269,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stats: List<PlayStatEntry>,
         favs: Set<String>
     ): String {
-        val topArtists = extractTopArtists(tracks, stats, favs).take(3)
+        val topArtists = extractTopArtists(tracks, stats, favs).take(2)
         return if (topArtists.isNotEmpty()) {
-            "基于你的曲库、收藏与常听：${topArtists.joinToString(" · ")}"
+            "常听 · ${topArtists.joinToString(" · ")}"
         } else {
-            "免登录高解析无损漫游 · 收藏或下载歌曲后推荐会更懂你"
+            "从一首新歌开始"
         }
     }
 
@@ -550,6 +532,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val personalLists = app.listening.playlists
+    val listeningHistory = app.listening.history
+
+    private fun changeListeningData(action: com.lenomusic.android.data.ListeningStore.() -> String?) {
+        viewModelScope.launch(app.listeningIO) {
+            app.playbackReady.await()
+            val message = try {
+                app.listening.action()
+            } catch (e: IllegalArgumentException) {
+                e.message
+            } catch (_: Exception) {
+                "保存失败，请稍后再试"
+            }
+            if (message != null) _snackbarMessages.tryEmit(message)
+        }
+    }
+
+    fun namePersonalList(id: String?, name: String, initial: List<SongTrack> = emptyList()) = changeListeningData {
+        nameList(id, name, initial)
+        if (id == null) "已创建歌单《$name》" else "已更新歌单名称"
+    }
+
+    fun deletePersonalList(id: String) = changeListeningData {
+        deleteList(id)
+        "歌单已删除，曲库文件已保留"
+    }
+
+    fun addToPersonalList(id: String, tracks: List<SongTrack>) = changeListeningData {
+        if (update(id) { it + tracks }) "已加入歌单" else "歌曲已在歌单中"
+    }
+
+    fun editListTrack(id: String, track: SongTrack, delta: Int) = changeListeningData {
+        update(id) { items ->
+            val at = items.indexOf(track)
+            if (at < 0 || at + delta !in items.indices) items else items.toMutableList().apply {
+                val removed = removeAt(at)
+                if (delta != 0) add(at + delta, removed)
+            }
+        }
+        null
+    }
+
+    fun forgetPlays(track: SongTrack?) = changeListeningData {
+        forget(track)
+        null
+    }
+
     fun navigateLibrary(route: LibraryRoute) {
         _activeTab.value = RootTab.LIBRARY
         _libraryBackStack.update { stack ->
@@ -791,7 +820,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 report.skippedDuplicateCount > 0 && report.enqueuedCount > 0 ->
                     "已加入 ${report.enqueuedCount} 首下载，智能去重跳过 ${report.skippedDuplicateCount} 首"
                 report.skippedDuplicateCount > 0 ->
-                    "所选 ${report.skippedDuplicateCount} 首均已在本地曲库中（智能去重跳过）"
+                    "所选 ${report.skippedDuplicateCount} 首均已在曲库或下载队列中（智能去重跳过）"
                 else -> "已加入 ${report.enqueuedCount} 首下载任务"
             }
             _snackbarMessages.tryEmit(msg)
@@ -816,6 +845,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val playList = if (shuffle) list.shuffled() else list
         playback.playTracks(playList, 0, settings.value.lyricMode)
+    }
+
+    fun addToQueue(track: SongTrack, next: Boolean) {
+        val empty = playbackState.value.queue.isEmpty()
+        playback.insert(track, next)
+        _snackbarMessages.tryEmit(when {
+            empty -> "正在播放《${track.name}》"
+            next -> "下一首播放《${track.name}》"
+            else -> "已加入队尾"
+        })
+    }
+
+    fun selectQueueTrack(index: Int) = playback.select(index)
+    fun playQueueNext(index: Int) = playback.playNext(index)
+    fun moveQueueTrack(index: Int, offset: Int) = playback.move(index, offset)
+    fun removeQueueTrack(index: Int) = playback.remove(index)
+    fun keepCurrentTrack() = playback.keepCurrent()
+
+    fun setFade(seconds: Int) {
+        viewModelScope.launch { settingsRepo.updateFade(seconds) }
+    }
+
+    fun setPrebuffer(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.updatePrebuffer(enabled) }
     }
 
     fun togglePlayPause() = playback.togglePlayPause()
@@ -868,7 +921,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 forceRedownload = forceRedownload
             )
             val msg = when {
-                !added -> "《${track.name}》已在本地曲库中（去重跳过）"
+                !added -> "《${track.name}》已在曲库或下载队列中（去重跳过）"
                 lyricOnly -> "正在下载《${track.name}》歌词"
                 playlistName.isNotBlank() -> "已加入歌单《$playlistName》下载：《${track.name}》"
                 else -> "已加入下载：《${track.name}》"
@@ -1040,7 +1093,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 playlistName = playlistFolder,
                 forceRedownload = true // User explicitly checked rows in import sheet
             )
-            _snackbarMessages.tryEmit("已将 ${report.enqueuedCount} 首加入下载，将自动归档至「歌单 / $playlistFolder」")
+            _snackbarMessages.tryEmit("已将 ${report.enqueuedCount} 首加入下载，跳过 ${report.skippedDuplicateCount} 首重复曲目 · 歌单 / $playlistFolder")
             closePlaylistImport()
             selectTab(RootTab.DOWNLOADS)
             selectDownloadsSegment(DownloadsSegment.TASKS)
@@ -1107,7 +1160,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseAllDownloads() = repository.pauseAll()
     fun resumeAllDownloads() = repository.resumeAll()
     fun clearDownloadHistory() = database.clearHistory()
-    fun refreshLocalLibrary() = repository.refreshLocalLibrary()
+    fun refreshLocalLibrary() = repository.refreshLocalLibrary(force = true)
 
     fun batchRenameByCurrentOrder() {
         val order = settings.value.nameOrder
@@ -1128,9 +1181,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val previewCacheBytes = app.streamCacheBridge.usedBytes
+
+    fun setPreviewCacheMb(mb: Int) {
+        viewModelScope.launch { settingsRepo.updatePreviewCacheMb(mb) }
+    }
+
     fun clearStreamCache() {
-        app.streamCacheBridge.clearAll()
-        _snackbarMessages.tryEmit("已清理边下边播临时缓存")
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { app.streamCacheBridge.clearAll() }
+            _snackbarMessages.tryEmit(if (result.isSuccess) "已清理试听缓存" else "清理失败，请稍后再试")
+        }
     }
 
     fun onStoragePermissionResume() {
@@ -1182,6 +1243,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessages.tryEmit(
             if (enabled) "已开启搜索跨平台自动去重（优先保留最高音质）" else "已关闭搜索自动去重，显示全部平台结果"
         )
+    }
+
+    fun setClassicStyle(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.updateClassicStyle(enabled) }
     }
 
     fun setLimitPerSource(limit: Int) {

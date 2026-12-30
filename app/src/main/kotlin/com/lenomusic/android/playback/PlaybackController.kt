@@ -4,12 +4,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.lenomusic.android.data.ResumePoint
 import com.lenomusic.engine.lyric.LyricFetcher
 import com.lenomusic.engine.lyric.LyricParser
 import com.lenomusic.engine.model.LoopMode
@@ -34,19 +36,20 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 data class PlaybackUiState(
-    val currentTrack: SongTrack? = null,
-    val queue: List<SongTrack> = emptyList(),
-    val currentIndex: Int = -1,
+    val order: PlaybackQueue = PlaybackQueue(),
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedFraction: Float = 0f,
-    val loopMode: LoopMode = LoopMode.ALL,
     val lyricDocument: LyricDocument = LyricDocument(),
     val lyricLoading: Boolean = false,
     val errorMessage: String = ""
 ) {
+    val currentTrack get() = order.currentTrack
+    val queue get() = order.tracks
+    val currentIndex get() = order.current
+    val loopMode get() = order.mode
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 }
@@ -72,36 +75,113 @@ class PlaybackController(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     var onStreamTrackStarted: ((SongTrack) -> Unit)? = null
+    var onCheckpoint: ((PlaybackQueue, Long) -> Unit)? = null
+    private var lastSaved = 0L
+    private var pendingPlay: Prepared? = null
+
+    fun restore(point: ResumePoint) {
+        if (state.value.queue.isNotEmpty()) return
+        publish(point.order, buffering = false)
+        _state.update { it.copy(positionMs = point.positionMs) }
+    }
+
+    fun checkpoint() {
+        val st = state.value
+        if (st.currentTrack == null || st.errorMessage.isNotBlank()) return
+        lastSaved = if (activeId != null && !st.isBuffering) {
+            controller?.currentPosition?.coerceAtLeast(0L) ?: st.positionMs
+        } else st.positionMs
+        onCheckpoint?.invoke(st.order, if (completed) 0L else lastSaved)
+    }
+
     var onTrackPlayed: ((SongTrack) -> Unit)? = null
     var onTrackCompleted: ((SongTrack) -> Unit)? = null
     var onTrackSkipped: ((SongTrack) -> Unit)? = null
 
+    private var nextJob: Job? = null
+    private var lyricMode = LyricMode.BOTH
+    private var prebufferOnline = false
+    private var serial = 0L
+    private var activeId: String? = null
+    private var upcoming: Prepared? = null
+    private var waitingForConnection = false
+    private var completed = false
+
+    private data class Prepared(val item: MediaItem, val track: SongTrack, val online: Boolean)
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            if (isPlaying) markPlaying() else if (activeId != null) checkpoint()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val ready = upcoming ?: return
+            if (mediaItem?.mediaId != ready.item.mediaId) return
+            val previous = state.value.order
+            if (previous.next !in previous.tracks.indices) return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                previous.currentTrack?.let { onTrackCompleted?.invoke(it) }
+            } else {
+                recordSkip()
+            }
+            upcoming = null
+            activeId = ready.item.mediaId
+            completed = false
+            val session = playSessionSeq.incrementAndGet()
+            val order = previous.select(previous.next).resolved(ready.track)
+            publish(order, buffering = controller?.playbackState == Player.STATE_BUFFERING)
+            loadLyricsFor(ready.track, lyricMode, session)
+            started(ready)
+            // The player is already rendering the new item. Never prepare or seek here.
+            scope.launch {
+                kotlinx.coroutines.yield()
+                if (session != playSessionSeq.get()) return@launch
+                val player = controller ?: return@launch
+                if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
+                scheduleNext()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            val buffering = playbackState == Player.STATE_BUFFERING
-            _state.update { it.copy(isBuffering = buffering) }
-            if (playbackState == Player.STATE_ENDED) {
-                handleTrackEnded()
+            if (activeId == null) return
+            _state.update { it.copy(isBuffering = playbackState == Player.STATE_BUFFERING) }
+            if (playbackState == Player.STATE_ENDED && !completed) {
+                completed = true
+                val order = state.value.order
+                order.currentTrack?.let { onTrackCompleted?.invoke(it) }
+                if (order.next >= 0) start(order.select(order.next)) else checkpoint()
             }
+        }
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            if (activeId != null) fail("播放中断，点播放重试或切换下一首")
         }
     }
 
     fun connect() {
         if (controllerFuture != null) return
         val token = SessionToken(context, ComponentName(context, LenoPlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(disconnected: MediaController) {
+                    if (controller !== disconnected) return
+                    release()
+                    _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                }
+            }).buildAsync()
         controllerFuture = future
         future.addListener({
-            runCatching {
-                controller = future.get().also {
-                    it.addListener(playerListener)
-                    startProgressTicker()
-                }
+            if (controllerFuture !== future) return@addListener
+            val player = runCatching { future.get() }.getOrElse {
+                controllerFuture = null
+                fail("播放服务连接失败，请重试")
+                return@addListener
             }
+            controller = player
+            player.addListener(playerListener)
+            startProgressTicker()
+            if (waitingForConnection) start(state.value.order, state.value.positionMs)
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -109,18 +189,18 @@ class PlaybackController(
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (isActive) {
-                val p = controller
-                if (p != null) {
-                    val dur = p.duration.takeIf { it > 0L }
-                        ?: ((_state.value.currentTrack?.durationSec ?: 0) * 1000L)
-                    val pos = p.currentPosition.coerceAtLeast(0L)
-                    val bufPct = (p.bufferedPercentage.coerceIn(0, 100)) / 100f
+                val player = controller
+                if (player != null && activeId != null) {
+                    val dur = player.duration.takeIf { it > 0L }
+                        ?: ((state.value.currentTrack?.durationSec ?: 0) * 1000L)
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val pct = player.bufferedPercentage.coerceIn(0, 100) / 100f
                     _state.update {
-                        it.copy(
-                            positionMs = pos,
-                            durationMs = dur,
-                            bufferedFraction = maxOf(bufPct, it.progressFraction)
-                        )
+                        it.copy(positionMs = pos, durationMs = dur, bufferedFraction = maxOf(pct, it.progressFraction))
+                    }
+                    if (player.isPlaying && kotlin.math.abs(pos - lastSaved) >= 5000L) checkpoint()
+                    if (nextJob == null && !completed && player.isPlaying && dur > 0 && dur - pos <= 20_000L) {
+                        prepareNext(allowOnline = prebufferOnline)
                     }
                 }
                 delay(120L)
@@ -130,109 +210,140 @@ class PlaybackController(
 
     fun playTracks(tracks: List<SongTrack>, startIndex: Int, lyricMode: LyricMode = LyricMode.BOTH) {
         if (tracks.isEmpty()) return
-        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
-        val target = tracks[safeIdx]
-        onTrackPlayed?.invoke(target)
-        _state.update {
-            it.copy(
-                queue = tracks,
-                currentIndex = safeIdx,
-                currentTrack = target,
-                isBuffering = true,
-                errorMessage = "",
-                positionMs = 0L,
-                durationMs = target.durationSec * 1000L,
-                bufferedFraction = if (target.localPath.isNotBlank()) 1f else 0f
-            )
-        }
-        startTrackInternal(target, lyricMode)
+        this.lyricMode = lyricMode
+        start(PlaybackQueue(tracks.toList(), startIndex.coerceIn(tracks.indices), state.value.loopMode))
     }
 
-    private fun startTrackInternal(track: SongTrack, lyricMode: LyricMode) {
-        val sessionId = playSessionSeq.incrementAndGet()
+    private fun publish(order: PlaybackQueue, buffering: Boolean) {
+        val target = order.currentTrack ?: return
+        _state.update {
+            it.copy(order = order, isBuffering = buffering, errorMessage = "", positionMs = 0L,
+                durationMs = target.durationSec * 1000L, bufferedFraction = if (target.localPath.isNotBlank()) 1f else 0f)
+        }
+    }
+
+    private fun started(ready: Prepared) {
+        pendingPlay = ready
+        if (controller?.isPlaying == true) markPlaying()
+    }
+
+    private fun markPlaying() {
+        val ready = pendingPlay ?: return
+        pendingPlay = null
+        checkpoint()
+        onTrackPlayed?.invoke(ready.track)
+        if (ready.online) onStreamTrackStarted?.invoke(ready.track)
+    }
+
+    private fun fail(message: String) {
+        pendingPlay = null
+        activeId = null
+        waitingForConnection = false
+        upcoming = null
+        nextJob?.cancel()
+        controller?.stop()
+        controller?.clearMediaItems()
+        _state.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = message) }
+    }
+
+    private fun start(order: PlaybackQueue, resumeAt: Long = 0L) {
+        val track = order.currentTrack ?: return
+        val session = playSessionSeq.incrementAndGet()
         resolveJob?.cancel()
-        loadLyricsFor(track, lyricMode, sessionId)
-
+        nextJob?.cancel()
+        nextJob = null
+        upcoming = null
+        activeId = null
+        completed = false
+        pendingPlay = null
+        controller?.pause()
+        publish(order, buffering = true)
+        _state.update { it.copy(positionMs = resumeAt) }
+        waitingForConnection = controller == null
+        if (waitingForConnection) {
+            connect()
+            return
+        }
+        loadLyricsFor(track, lyricMode, session)
         resolveJob = scope.launch {
-            val playableUri: Uri?
-            var effectiveTrack = track
-
-            val localFile = track.localPath.takeIf { it.isNotBlank() }?.let(::File)
-            if (localFile != null && localFile.exists()) {
-                playableUri = Uri.fromFile(localFile)
-            } else {
-                val resolved = withContext(Dispatchers.IO) {
-                    val adapter = SourceRegistry.get(track.source)
-                    adapter.resolveDirectUrl(http, track)
-                }
-                if (playSessionSeq.get() != sessionId) return@launch
-                effectiveTrack = resolved
-                playableUri = resolved.directUrl.takeIf { it.startsWith("http") }?.let(Uri::parse)
-                if (playableUri != null) {
-                    onStreamTrackStarted?.invoke(resolved)
-                }
-            }
-
-            if (playSessionSeq.get() != sessionId) return@launch
-
-            if (playableUri == null) {
-                // Stop & clear previous audio immediately so pressing Play never resumes stale track (PR #42)
-                controller?.apply {
-                    stop()
-                    clearMediaItems()
-                }
-                _state.update {
-                    it.copy(
-                        currentTrack = effectiveTrack,
-                        isBuffering = false,
-                        isPlaying = false,
-                        errorMessage = "当前曲目无法获取可播放直链"
-                    )
-                }
+            val ready = prepareItem(track, allowOnline = true)
+            if (session != playSessionSeq.get()) return@launch
+            if (ready == null) {
+                fail("当前曲目无法播放，请检查文件或音源")
                 return@launch
             }
+            val player = controller ?: return@launch
+            _state.update { it.copy(order = it.order.resolved(ready.track)) }
+            activeId = ready.item.mediaId
+            player.setMediaItem(ready.item, state.value.positionMs)
+            player.prepare()
+            player.play()
+            started(ready)
+            scheduleNext()
+        }
+    }
 
-            _state.update { state ->
-                val updatedQueue = state.queue.mapIndexed { idx, item ->
-                    if (idx == state.currentIndex && item.uniqueKey == effectiveTrack.uniqueKey) effectiveTrack else item
+    private fun scheduleNext() {
+        nextJob?.cancel()
+        nextJob = null
+        upcoming = null
+        val player = controller ?: return
+        if (activeId == null || completed) return
+        val tail = player.currentMediaItemIndex + 1
+        if (tail < player.mediaItemCount) player.removeMediaItems(tail, player.mediaItemCount)
+        prepareNext(allowOnline = false)
+    }
+
+    private fun prepareNext(allowOnline: Boolean) {
+        val order = state.value.order
+        val track = order.tracks.getOrNull(order.next) ?: return
+        if (!allowOnline && track.localPath.isBlank()) return
+        val session = playSessionSeq.get()
+        nextJob = scope.launch {
+            val ready = prepareItem(track, allowOnline) ?: return@launch
+            val player = controller ?: return@launch
+            if (!isActive || session != playSessionSeq.get() || completed || activeId == null) return@launch
+            upcoming = ready
+            player.addMediaItem(ready.item)
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private suspend fun prepareItem(track: SongTrack, allowOnline: Boolean): Prepared? {
+        val id = "meow-${++serial}"
+        return withContext(Dispatchers.IO) {
+            try {
+                val local = track.localPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+                val effective = when {
+                    local != null -> track
+                    track.localPath.isNotEmpty() || !allowOnline -> return@withContext null
+                    else -> SourceRegistry.get(track.source).resolveDirectUrl(http, track)
                 }
-                state.copy(currentTrack = effectiveTrack, queue = updatedQueue, errorMessage = "")
-            }
-
-            val localArtworkBytes = withContext(Dispatchers.IO) {
-                if (effectiveTrack.coverUrl.startsWith("file://")) {
-                    runCatching {
-                        val path = Uri.parse(effectiveTrack.coverUrl).path
-                        if (!path.isNullOrBlank()) File(path).takeIf { it.exists() && it.length() < 2_000_000L }?.readBytes() else null
-                    }.getOrNull()
-                } else null
-            }
-
-            if (playSessionSeq.get() != sessionId) return@launch
-
-            val metadata = MediaMetadata.Builder()
-                .setTitle(effectiveTrack.name)
-                .setArtist(effectiveTrack.artist)
-                .setAlbumTitle(effectiveTrack.album)
-                .apply {
-                    if (localArtworkBytes != null) {
-                        setArtworkData(localArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    } else if (effectiveTrack.coverUrl.startsWith("http")) {
-                        setArtworkUri(Uri.parse(effectiveTrack.coverUrl))
-                    }
-                }
-                .build()
-
-            val mediaItem = MediaItem.Builder()
-                .setMediaId(effectiveTrack.uniqueKey)
-                .setUri(playableUri)
-                .setMediaMetadata(metadata)
-                .build()
-
-            controller?.apply {
-                setMediaItem(mediaItem)
-                prepare()
-                play()
+                val uri = local?.let(Uri::fromFile)
+                    ?: effective.directUrl.takeIf { it.startsWith("http") }?.let(Uri::parse)
+                    ?: return@withContext null
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(effective.name)
+                    .setArtist(effective.artist)
+                    .setAlbumTitle(effective.album)
+                    .apply {
+                        val artwork = effective.coverUrl
+                        if (artwork.startsWith("file://")) {
+                            val bytes = runCatching {
+                                artwork.toUri().path?.let(::File)?.takeIf { it.length() in 1..500_000L }?.readBytes()
+                            }.getOrNull()
+                            if (bytes != null) setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                        } else if (artwork.startsWith("http")) setArtworkUri(artwork.toUri())
+                    }.build()
+                val item = MediaItem.Builder().setMediaId(id).setUri(uri)
+                    .apply {
+                        if (local == null) setCustomCacheKey(StreamCacheBridge.computePreviewKey(effective))
+                    }.setMediaMetadata(metadata).build()
+                Prepared(item, effective, local == null)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
             }
         }
     }
@@ -264,62 +375,88 @@ class PlaybackController(
     }
 
     fun togglePlayPause() {
-        val p = controller ?: return
-        if (p.isPlaying) p.pause() else p.play()
+        val player = controller
+        if (state.value.isBuffering && activeId == null) return
+        if (player == null || activeId == null || completed || state.value.errorMessage.isNotBlank()) {
+            start(state.value.order, if (completed) 0L else state.value.positionMs)
+        } else if (player.playWhenReady) player.pause() else player.play()
     }
 
     fun seekTo(positionMs: Long) {
-        controller?.seekTo(positionMs.coerceAtLeast(0L))
+        if (state.value.currentTrack == null) return
+        completed = false
+        if (activeId != null) controller?.seekTo(positionMs.coerceAtLeast(0L))
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        checkpoint()
     }
 
-    fun nextTrack(lyricMode: LyricMode = LyricMode.BOTH, userInitiated: Boolean = true) {
-        val st = _state.value
-        if (st.queue.isEmpty()) return
-        if (userInitiated && st.currentTrack != null && st.positionMs < 20_000L && st.durationMs > 30_000L) {
-            onTrackSkipped?.invoke(st.currentTrack)
+    private fun recordSkip() {
+        val st = state.value
+        if (activeId != null && st.positionMs < 20_000L && st.durationMs > 30_000L) {
+            st.currentTrack?.let { onTrackSkipped?.invoke(it) }
         }
-        val nextIdx = when (st.loopMode) {
-            LoopMode.SHUFFLE -> if (st.queue.size > 1) (st.queue.indices - st.currentIndex).random() else 0
-            else -> (st.currentIndex + 1) % st.queue.size
-        }
-        playTracks(st.queue, nextIdx, lyricMode)
     }
 
-    fun previousTrack(lyricMode: LyricMode = LyricMode.BOTH) {
-        val st = _state.value
+    fun nextTrack(lyricMode: LyricMode = this.lyricMode) {
+        this.lyricMode = lyricMode
+        val order = state.value.order
+        select(order.skipIndex())
+    }
+
+    fun select(index: Int) {
+        val order = state.value.order
+        if (index !in order.tracks.indices) return
+        val player = controller
+        if (index == order.next && upcoming != null && player != null && player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+            player.play()
+        } else {
+            if (index != order.current) recordSkip()
+            start(order.select(index))
+        }
+    }
+
+    fun previousTrack(lyricMode: LyricMode = this.lyricMode) {
+        this.lyricMode = lyricMode
+        val st = state.value
         if (st.queue.isEmpty()) return
-        if (st.positionMs > 4_000L) {
+        if (st.positionMs > 4_000L && !completed) {
             seekTo(0L)
             return
         }
-        val prevIdx = if (st.currentIndex <= 0) st.queue.lastIndex else st.currentIndex - 1
-        playTracks(st.queue, prevIdx, lyricMode)
+        start(st.order.select(if (st.currentIndex <= 0) st.queue.lastIndex else st.currentIndex - 1))
     }
 
-    fun setLoopMode(mode: LoopMode) {
-        _state.update { it.copy(loopMode = mode) }
+    fun configure(mode: LoopMode, lyrics: LyricMode, online: Boolean) {
+        lyricMode = lyrics
+        val changed = prebufferOnline != online
+        prebufferOnline = online
+        val order = state.value.order.withMode(mode)
+        if (changed || order !== state.value.order) edit(order)
     }
 
-    private fun handleTrackEnded() {
-        val st = _state.value
-        st.currentTrack?.let { onTrackCompleted?.invoke(it) }
-        if (st.queue.isEmpty()) return
-        when (st.loopMode) {
-            LoopMode.ONE -> {
-                controller?.seekTo(0L)
-                controller?.play()
-            }
-            LoopMode.OFF -> {
-                if (st.currentIndex + 1 < st.queue.size) {
-                    playTracks(st.queue, st.currentIndex + 1)
-                }
-            }
-            LoopMode.ALL, LoopMode.SHUFFLE -> nextTrack(userInitiated = false)
-        }
+    private fun edit(order: PlaybackQueue) {
+        _state.update { it.copy(order = order) }
+        checkpoint()
+        scheduleNext()
     }
+
+    fun insert(track: SongTrack, playNext: Boolean) {
+        val order = state.value.order.insert(track, playNext)
+        if (state.value.queue.isEmpty()) start(order) else edit(order)
+    }
+
+    fun playNext(index: Int) = edit(state.value.order.playNext(index))
+    fun move(index: Int, offset: Int) = edit(state.value.order.move(index, index + offset))
+    fun remove(index: Int) = edit(state.value.order.remove(index))
+    fun keepCurrent() = edit(state.value.order.keepCurrent())
 
     fun release() {
+        playSessionSeq.incrementAndGet()
+        activeId = null
+        upcoming = null
+        nextJob?.cancel()
+        controller?.removeListener(playerListener)
         tickerJob?.cancel()
         resolveJob?.cancel()
         lyricJob?.cancel()
