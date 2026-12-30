@@ -112,6 +112,24 @@ object TrackClassifier {
         return (if (stripped.isNotBlank()) stripped else trimmed).lowercase()
     }
 
+    /** Keep the most recently updated album first. Unnumbered singles stay in place. */
+    fun downloadedOrder(tracks: List<SongTrack>, albums: List<AlbumGroup>): List<SongTrack> {
+        val byPath = mutableMapOf<String, AlbumGroup>()
+        for (album in albums) {
+            if (album.tracks.size < 2 || album.tracks.none { it.trackNumber > 0 || it.albumPosition > 0 }) continue
+            album.tracks.filter { it.album.isNotBlank() && it.localPath.isNotBlank() }
+                .forEach { byPath[it.localPath] = album }
+        }
+        val seen = mutableSetOf<String>()
+        return buildList {
+            for (track in tracks) {
+                val album = byPath[track.localPath]
+                if (album == null) add(track)
+                else if (seen.add(album.key)) addAll(album.tracks.filter { byPath[it.localPath] === album })
+            }
+        }
+    }
+
     fun groupByAlbum(tracks: List<SongTrack>): List<AlbumGroup> {
         return tracks
             .groupBy { t ->
@@ -131,7 +149,7 @@ object TrackClassifier {
                     title = title,
                     artist = artist,
                     coverUrl = cover,
-                    tracks = list
+                    tracks = if (list.first().album.isBlank()) list else AlbumOrder.sorted(list)
                 )
             }
             .sortedWith(compareByDescending<AlbumGroup> { it.tracks.size }.thenBy { it.title })

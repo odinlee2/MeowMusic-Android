@@ -48,7 +48,10 @@ data class UacParsedDevice(
     val playbackClockSourceId: Int,
     val allClockSourceIds: List<Int>,
     val featureUnit: UacFeatureUnitInfo?,
-    val playbackAltSettings: List<UacAltSetting>
+    val playbackAltSettings: List<UacAltSetting>,
+    val terminalClocks: Map<Int, Int> = emptyMap(),
+    val selectors: Map<Int, List<Int>> = emptyMap(),
+    val clockControls: Map<Int, Int> = emptyMap()
 )
 
 object UacDescriptorParser {
@@ -100,6 +103,7 @@ object UacDescriptorParser {
         var detectedVersion = UacVersion.UAC_1
         var audioControlIntf = -1
         val clockSourceIds = mutableListOf<Int>()
+        val clockControls = mutableMapOf<Int, Int>()
         val clockSelectors = mutableMapOf<Int, List<Int>>()
         val usbInputTerminalClock = mutableMapOf<Int, Int>()
         val usbStreamingTerminalIds = mutableSetOf<Int>()
@@ -223,6 +227,7 @@ object UacDescriptorParser {
                                     if (isUac2 && len >= 8) {
                                         val clockId = raw[pos + 3].toInt() and 0xFF
                                         clockSourceIds.add(clockId)
+                                        clockControls[clockId] = raw[pos + 5].toInt() and 3
                                     }
                                 }
 
@@ -232,7 +237,7 @@ object UacDescriptorParser {
                                         val nrInPins = raw[pos + 4].toInt() and 0xFF
                                         val pins = mutableListOf<Int>()
                                         for (i in 0 until nrInPins) {
-                                            if (pos + 5 + i < pos + len) {
+                                            if (pos + 5 + i < pos + len - 2) {
                                                 pins.add(raw[pos + 5 + i].toInt() and 0xFF)
                                             }
                                         }
@@ -260,7 +265,7 @@ object UacDescriptorParser {
                                         }
 
                                         AS_FORMAT_TYPE -> {
-                                            val formatType = raw[pos + 3].toInt() and 0xFF
+                                            val formatType = if (len >= 4) raw[pos + 3].toInt() and 0xFF else 0
                                             if (formatType == 1) {
                                                 if (isUac2 && len >= 6) {
                                                     alt.subslotBytes = raw[pos + 4].toInt() and 0xFF
@@ -300,7 +305,7 @@ object UacDescriptorParser {
                 it.isPcm &&
                     it.outEpAddr != 0 &&
                     it.outMaxPkt > 0 &&
-                    it.subslotBytes in 2..4 &&
+                    it.subslotBytes in 2..4 && it.bitResolution in 1..(it.subslotBytes * 8) &&
                     it.channels in 1..2
             }
             .map {
@@ -360,12 +365,13 @@ object UacDescriptorParser {
             playbackClockSourceId = resolvedClockId,
             allClockSourceIds = clockSourceIds.distinct(),
             featureUnit = playbackFu,
-            playbackAltSettings = validPlaybackAlts
+            playbackAltSettings = validPlaybackAlts,
+            terminalClocks = usbInputTerminalClock, selectors = clockSelectors, clockControls = clockControls
         )
     }
 
     fun parseUac2SampleRateRange(buf: ByteArray, length: Int = buf.size): List<Int> {
-        if (length < 2) return emptyList()
+        if (length !in 2..buf.size) return emptyList()
         val numTriplets = u16(buf, 0)
         val rates = linkedSetOf<Int>()
         for (i in 0 until numTriplets) {
@@ -374,12 +380,12 @@ object UacDescriptorParser {
             val minHz = u32(buf, off)
             val maxHz = u32(buf, off + 4)
             val resHz = u32(buf, off + 8)
-            if (minHz > 0) {
-                if (minHz == maxHz || resHz == 0) {
+            if (minHz > 0 && maxHz >= minHz && resHz >= 0) {
+                if (minHz == maxHz) {
                     rates.add(minHz)
                 } else {
                     for (std in STANDARD_RATES) {
-                        if (std in minHz..maxHz && (std - minHz) % resHz == 0) {
+                        if (std in minHz..maxHz && (resHz == 0 || (std - minHz) % resHz == 0)) {
                             rates.add(std)
                         }
                     }

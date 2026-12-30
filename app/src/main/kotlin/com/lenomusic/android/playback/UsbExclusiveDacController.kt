@@ -10,6 +10,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
@@ -95,7 +96,51 @@ class UsbExclusiveDacController(private val context: Context) {
     private val _state = MutableStateFlow(UsbExclusiveState())
     val state: StateFlow<UsbExclusiveState> = _state.asStateFlow()
 
-    @Volatile private var exclusiveEnabled: Boolean = true
+    private val profiles = context.getSharedPreferences("usb_model_profiles", Context.MODE_PRIVATE)
+    private val _info = MutableStateFlow(DacInfo())
+    val info = _info.asStateFlow()
+    @Volatile private var detectedId: Int? = null
+    @Volatile private var failedId: Int? = null
+    val systemProfile get() = info.value.profile == UsbProfile.SYSTEM
+
+    private fun identify(dev: UsbDevice) {
+        if (detectedId == dev.deviceId) return
+        detectedId = dev.deviceId
+        failedId = null
+        val model = DacInfo.modelKey(dev.vendorId, dev.productId)
+        val saved = profiles.getString(model, null)
+        val profile = UsbProfile.entries.firstOrNull { it.name == saved } ?: UsbProfile.AUTO
+        _info.value = DacInfo(model, dev.productName.orEmpty(), profile)
+    }
+
+    fun setProfile(model: String, profile: UsbProfile) {
+        val dev = findUsbAudioDevice() ?: return
+        if (model != DacInfo.modelKey(dev.vendorId, dev.productId)) return
+        identify(dev)
+        if (info.value.profile == profile) return
+        profiles.edit().putString(model, profile.name).apply()
+        _info.value = info.value.copy(profile = profile, failure = "")
+        failedId = null
+        if (systemProfile) {
+            releaseExclusive(reattachKernel = true)
+            refreshDeviceState()
+            notifyRouteChanged()
+        } else {
+            val ready = isReadyForStreaming()
+            refreshDeviceState()
+            if (ready) notifyRouteChanged()
+        }
+    }
+
+    fun retry() {
+        failedId = null
+        refreshDeviceState()
+    }
+
+    private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    @Volatile var callActive = audio.mode != AudioManager.MODE_NORMAL
+        private set
+    @Volatile private var exclusiveEnabled: Boolean = false
     @Volatile private var fixedDigitalVolume: Boolean = false
     @Volatile private var volumePercent: Int = 25
 
@@ -182,12 +227,7 @@ class UsbExclusiveDacController(private val context: Context) {
             return
         }
         if (exclusiveBypass && !prevExclusive) {
-            val dev = findUsbAudioDevice()
-            if (dev != null && usbManager.hasPermission(dev)) {
-                openAndClaimLocked(dev)
-                notifyRouteChanged()
-                return
-            }
+            failedId = null
             refreshDeviceState(false)
             return
         }
@@ -301,7 +341,14 @@ class UsbExclusiveDacController(private val context: Context) {
         )
     }
 
+    fun setCallActive(active: Boolean) {
+        callActive = active
+        if (active) releaseExclusive(reattachKernel = true)
+        refreshDeviceState(false)
+    }
+
     fun requestUsbPermission(): Boolean {
+        if (callActive || systemProfile) return false
         val dev = findUsbAudioDevice()
         if (dev == null) {
             refreshDeviceState(false)
@@ -326,6 +373,9 @@ class UsbExclusiveDacController(private val context: Context) {
         val dev = findUsbAudioDevice()
         if (dev == null) {
             detachClaimedDevice()
+            detectedId = null
+            failedId = null
+            _info.value = DacInfo()
             _state.value = UsbExclusiveState(
                 phase = UsbExclusivePhase.NO_DEVICE,
                 statusDetail = "未检测到 USB Audio 小尾巴，插入后点击「申请 USB 独占权限」即可启用真·绕过 SRC"
@@ -333,18 +383,20 @@ class UsbExclusiveDacController(private val context: Context) {
             return
         }
 
+        identify(dev)
         val name = dev.productName?.trim().orEmpty().ifBlank { "USB Audio DAC" }
         val hasPerm = usbManager.hasPermission(dev)
 
-        if (!exclusiveEnabled) {
+        val failed = failedId == dev.deviceId && !callActive && exclusiveEnabled && !systemProfile
+        if (!exclusiveEnabled || callActive || systemProfile || failed) {
             _state.value = UsbExclusiveState(
-                phase = UsbExclusivePhase.READY_IDLE,
+                phase = if (failed) UsbExclusivePhase.ERROR else UsbExclusivePhase.READY_IDLE,
                 deviceName = name,
                 vendorId = dev.vendorId,
                 productId = dev.productId,
                 hasPermission = hasPerm,
                 isClaimed = false,
-                statusDetail = "已检测到 $name（USB 独占已关闭，当前走 Android 系统音频）"
+                statusDetail = if (failed) info.value.failure else if (callActive) "通话期间由系统管理 USB 音频" else "已检测到 $name（USB 独占已关闭，当前走 Android 系统音频）"
             )
             return
         }
@@ -375,7 +427,7 @@ class UsbExclusiveDacController(private val context: Context) {
     }
 
     fun isReadyForStreaming(): Boolean = synchronized(lock) {
-        exclusiveEnabled &&
+        exclusiveEnabled && !callActive && !systemProfile &&
             NativeUsbAudioBridge.isLoaded &&
             nativeHandle != 0L &&
             connection != null &&
@@ -395,7 +447,7 @@ class UsbExclusiveDacController(private val context: Context) {
         val conn = connection ?: return false
         val parsed = parsedDevice ?: return false
         val fd = conn.fileDescriptor
-        if (fd < 0) return false
+        if (fd < 0) return failStream("USB 连接已失效")
 
         if (streamingActive) {
             NativeUsbAudioBridge.nativeStop(nativeHandle)
@@ -405,62 +457,61 @@ class UsbExclusiveDacController(private val context: Context) {
             streamingActive = false
         }
 
-        val alt = UacDescriptorParser.selectBestAltSetting(
-            alts = parsed.playbackAltSettings,
-            desiredBitDepth = sourceBitDepth,
-            desiredChannels = sourceChannels.coerceIn(1, 2)
-        ) ?: return false
-
-        val candidateRates = when {
-            alt.uacVersion == UacVersion.UAC_2 -> supportedRates
-            alt.uac1SampleRates.isNotEmpty() -> alt.uac1SampleRates
-            alt.uac1ContinuousMinHz > 0 && alt.uac1ContinuousMaxHz >= alt.uac1ContinuousMinHz -> {
-                listOf(44100, 48000, 88200, 96000, 176400, 192000)
-                    .filter { it in alt.uac1ContinuousMinHz..alt.uac1ContinuousMaxHz }
+        activeAltSetting = null
+        activeRateHz = 0
+        val targetRate = sourceSampleRateHz
+        val candidates = UsbNegotiation.candidates(parsed.playbackAltSettings, targetRate, sourceBitDepth, sourceChannels)
+        _info.value = info.value.copy(requested = targetRate, measured = null, selected = "", failure = "")
+        var failure = "没有匹配 $targetRate Hz / $sourceChannels 声道的 PCM 接口"
+        val ranges = mutableMapOf<Pair<Int, Int>, List<Int>>()
+        val alt = UsbNegotiation.firstWorking(candidates) { alt ->
+            val uac2 = alt.uacVersion == UacVersion.UAC_2
+            val clock = if (uac2) resolveClock(conn, parsed, alt) else 0
+            if (uac2 && clock == 0) {
+                failure = "无法确认播放时钟源"
+                return@firstWorking false
             }
-            else -> listOf(44100, 48000)
-        }
-        val targetRate = UacDescriptorParser.selectBestSampleRate(candidateRates, sourceSampleRateHz)
-
-        if (!NativeUsbAudioBridge.nativeSetInterface(fd, alt.interfaceNumber, alt.altSetting)) {
-            updateErrorState("切换 USB AudioStreaming 接口 (Alt ${alt.altSetting}) 失败")
-            return false
-        }
-
-        val rateSetOk = if (alt.uacVersion == UacVersion.UAC_2) {
-            setUac2SampleRate(conn, parsed.audioControlInterface, parsed.playbackClockSourceId, targetRate)
-        } else {
-            setUac1SampleRate(conn, alt.outEndpointAddress, targetRate)
-        }
-        if (!rateSetOk) {
-            Log.w(TAG, "Setting sample rate $targetRate Hz returned false; continuing with readback/default")
-        }
-
+            val ac = parsed.audioControlInterface
+            val rates = if (uac2) ranges.getOrPut(ac to clock) { queryUac2SampleRates(conn, ac, clock) } else alt.uac1SampleRates
+            val clockLabel = if (uac2) "时钟源 #$clock" else "端点 0x${alt.outEndpointAddress.toString(16)}"
+            _info.value = info.value.copy(clock = clockLabel, selected = UsbNegotiation.describe(alt),
+                rates = rates, measured = null)
+            if (!NativeUsbAudioBridge.nativeSetInterface(fd, alt.interfaceNumber, alt.altSetting)) {
+                failure = "接口 ${alt.interfaceNumber}/${alt.altSetting} 启用失败"
+                return@firstWorking false
+            }
+            val wrote = if (uac2) {
+                parsed.clockControls[clock] == 3 && setUac2SampleRate(conn, ac, clock, targetRate)
+            } else {
+                setUac1SampleRate(conn, alt.outEndpointAddress, targetRate)
+            }
+            val measured = readRate(conn, alt, ac, clock)
+            _info.value = info.value.copy(measured = measured)
+            val fixed = !uac2 && rates.singleOrNull() == targetRate
+            if (!UsbNegotiation.accepts(info.value.profile, targetRate, measured, wrote || fixed)) {
+                NativeUsbAudioBridge.nativeSetInterface(fd, alt.interfaceNumber, 0)
+                failure = "采样率协商失败，${info.value.verification}"
+                return@firstWorking false
+            }
+            applyCurrentVolumeLocked()
+            val started = NativeUsbAudioBridge.nativeStart(
+                handle = nativeHandle, fd = fd,
+                outEndpoint = alt.outEndpointAddress, outMaxPacketSize = alt.outMaxPacketSize,
+                outInterval = alt.outInterval, feedbackEndpoint = alt.feedbackEndpointAddress,
+                feedbackMaxPacketSize = alt.feedbackMaxPacketSize, feedbackInterval = alt.feedbackInterval,
+                sampleRate = targetRate, channels = alt.channels, subslotBytes = alt.subslotBytes,
+                bitResolution = alt.bitResolution, isUac2 = uac2
+            )
+            if (!started) {
+                NativeUsbAudioBridge.nativeSetInterface(fd, alt.interfaceNumber, 0)
+                failure = "接口 ${alt.interfaceNumber}/${alt.altSetting} 等时传输启动失败"
+                return@firstWorking false
+            }
+            supportedRates = rates
+            true
+        } ?: return failStream(failure)
         activeAltSetting = alt
         activeRateHz = targetRate
-        applyCurrentVolumeLocked()
-
-        val started = NativeUsbAudioBridge.nativeStart(
-            handle = nativeHandle,
-            fd = fd,
-            outEndpoint = alt.outEndpointAddress,
-            outMaxPacketSize = alt.outMaxPacketSize,
-            outInterval = alt.outInterval,
-            feedbackEndpoint = alt.feedbackEndpointAddress,
-            feedbackMaxPacketSize = alt.feedbackMaxPacketSize,
-            feedbackInterval = alt.feedbackInterval,
-            sampleRate = targetRate,
-            channels = alt.channels,
-            subslotBytes = alt.subslotBytes,
-            bitResolution = alt.bitResolution,
-            isUac2 = alt.uacVersion == UacVersion.UAC_2
-        )
-        if (!started) {
-            NativeUsbAudioBridge.nativeSetInterface(fd, alt.interfaceNumber, 0)
-            updateErrorState("启动底层 USB 等时音频流失败（端点包长或权限异常）")
-            return false
-        }
-
         streamingActive = true
         acquireWakeLock()
 
@@ -477,7 +528,8 @@ class UsbExclusiveDacController(private val context: Context) {
         _state.value = _state.value.copy(
             phase = UsbExclusivePhase.STREAMING,
             deviceName = devName,
-            activeSampleRateHz = targetRate,
+            supportedSampleRates = supportedRates,
+            activeSampleRateHz = info.value.measured ?: 0,
             activeBitDepth = alt.bitResolution,
             activeSubslotBytes = alt.subslotBytes,
             isHighSpeed = isHs,
@@ -488,18 +540,18 @@ class UsbExclusiveDacController(private val context: Context) {
             statusDetail = buildStreamingDetail(
                 devName = devName,
                 ver = alt.uacVersion,
-                rateHz = targetRate,
                 bitDepth = alt.bitResolution,
                 subslotBytes = alt.subslotBytes,
                 isHs = isHs,
                 hasFb = hasFb
-            )
+            ) + " · " + info.value.verification
         )
         publishDspTelemetryLocked(targetRate)
         return true
     }
 
     fun writePcm(buffer: ByteBuffer, inputEncoding: Int, inputChannels: Int): Int {
+        if (callActive) return 0
         if (!streamingActive || nativeHandle == 0L) return -1
         val remaining = buffer.remaining()
         if (remaining <= 0) return 0
@@ -559,6 +611,8 @@ class UsbExclusiveDacController(private val context: Context) {
             if (connection != null) {
                 _state.value = _state.value.copy(
                     phase = UsbExclusivePhase.READY_IDLE,
+                    activeSampleRateHz = 0, activeBitDepth = 0, activeSubslotBytes = 0,
+                    statusDetail = "USB 独占就绪，等待播放",
                     feedbackLocked = false,
                     feedbackHz = 0
                 )
@@ -574,6 +628,16 @@ class UsbExclusiveDacController(private val context: Context) {
     fun getBufferedFrames(): Long {
         if (nativeHandle == 0L || !streamingActive) return 0L
         return NativeUsbAudioBridge.nativeGetBufferedFrames(nativeHandle)
+    }
+
+    // Release once. Device callbacks cannot restart the failing driver until refresh or reconnect.
+    internal fun failStream(reason: String): Boolean = synchronized(lock) {
+        if (connection != null && !callActive) {
+            releaseExclusiveLocked(reattachKernel = true)
+            updateErrorState(reason)
+            notifyRouteChanged()
+        }
+        false
     }
 
     fun hasStreamError(): Boolean =
@@ -630,17 +694,22 @@ class UsbExclusiveDacController(private val context: Context) {
 
     private fun openAndClaimLocked(dev: UsbDevice) {
         synchronized(lock) {
-            releaseExclusiveLocked(reattachKernel = false)
+            identify(dev)
+            if (systemProfile || failedId == dev.deviceId) return
+            // Covers hotplug, permission results and preference changes before the mode callback.
+            if (callActive || !exclusiveEnabled || audio.mode != AudioManager.MODE_NORMAL) return
+            if (currentUsbDevice?.deviceId == dev.deviceId && connection != null) return
+            releaseExclusiveLocked(reattachKernel = true)
             if (!NativeUsbAudioBridge.isLoaded || nativeHandle == 0L) {
                 updateErrorState("底层 USB 音频原生库未加载")
                 return
             }
-            val conn = usbManager.openDevice(dev)
+            val conn = runCatching { usbManager.openDevice(dev) }.getOrNull()
             if (conn == null) {
                 updateErrorState("无法打开 USB 设备（请拔插小尾巴后重试授权）")
                 return
             }
-            val parsed = conn.rawDescriptors?.let { UacDescriptorParser.parse(it) }
+            val parsed = runCatching { conn.rawDescriptors?.let { UacDescriptorParser.parse(it) } }.getOrNull()
             if (parsed == null) {
                 conn.close()
                 updateErrorState("未解析出兼容的 UAC 1.0/2.0 PCM 音频流描述符")
@@ -659,10 +728,15 @@ class UsbExclusiveDacController(private val context: Context) {
                 }
             }
 
+            if (toClaim.size != intfIdsToClaim.size) {
+                conn.close()
+                updateErrorState("设备未公开所需的 USB 音频接口")
+                return
+            }
             for (intf in toClaim) {
-                if (!conn.claimInterface(intf, true)) {
-                    toClaim.forEach { runCatching { conn.releaseInterface(it) } }
-                    conn.close()
+                if (!runCatching { conn.claimInterface(intf, true) }.getOrDefault(false)) {
+                    connection = conn
+                    releaseExclusiveLocked(reattachKernel = true)
                     updateErrorState("独占声明 USB 音频接口 ${intf.id} 失败（可能被其他独占播放器占用）")
                     return
                 }
@@ -673,13 +747,20 @@ class UsbExclusiveDacController(private val context: Context) {
                 NativeUsbAudioBridge.nativeSetInterface(conn.fileDescriptor, asIntf, 0)
             }
 
-            val rates = if (parsed.uacVersion == UacVersion.UAC_2 && parsed.playbackClockSourceId > 0) {
-                queryUac2SampleRates(conn, parsed.audioControlInterface, parsed.playbackClockSourceId)
-                    .ifEmpty { listOf(44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000) }
-            } else {
-                parsed.playbackAltSettings.flatMap { it.uac1SampleRates }.distinct().sorted()
-                    .ifEmpty { listOf(44100, 48000) }
+            val uac2 = parsed.uacVersion == UacVersion.UAC_2
+            val clock = if (uac2) resolveClock(conn, parsed, parsed.playbackAltSettings.first()) else 0
+            val rates = when {
+                clock > 0 -> queryUac2SampleRates(conn, parsed.audioControlInterface, clock)
+                uac2 -> emptyList()
+                else -> parsed.playbackAltSettings.flatMap { it.uac1SampleRates }.distinct().sorted()
             }
+            _info.value = info.value.copy(version = parsed.uacVersion.label,
+                formats = parsed.playbackAltSettings.map(UsbNegotiation::describe),
+                rates = rates, clock = when {
+                    clock > 0 -> "时钟源 #$clock"
+                    uac2 -> "时钟源未知"
+                    else -> "端点控制"
+                }, failure = "", requested = 0, measured = null, selected = "")
 
             val volRange = if (parsed.uacVersion == UacVersion.UAC_2 && parsed.featureUnit?.hasVolumeControl == true) {
                 queryUac2VolumeRange(conn, parsed.audioControlInterface, parsed.featureUnit.unitId)
@@ -697,7 +778,6 @@ class UsbExclusiveDacController(private val context: Context) {
             applyCurrentVolumeLocked()
 
             val name = dev.productName?.trim().orEmpty().ifBlank { "USB Audio DAC" }
-            val maxRate = rates.maxOrNull() ?: 0
             val maxBits = parsed.playbackAltSettings.maxOfOrNull { it.bitResolution } ?: 24
             val hasFb = parsed.playbackAltSettings.any { it.feedbackEndpointAddress != 0 }
 
@@ -710,10 +790,9 @@ class UsbExclusiveDacController(private val context: Context) {
                 isClaimed = true,
                 uacVersion = parsed.uacVersion,
                 supportedSampleRates = rates,
-                activeBitDepth = maxBits,
                 hasFeedbackEndpoint = hasFb,
                 volumeMode = currentVolumeModeLocked(),
-                statusDetail = "已独占接管 $name（${parsed.uacVersion.label} · 最高 ${AudioPathSnapshot.formatKhz(maxRate)} / ${maxBits}-bit），播放音乐即刻绕过 HyperOS SRC 直出"
+                statusDetail = "已接管 $name（${parsed.uacVersion.label} · 最高 ${maxBits} bit），等待播放"
             )
             publishDspTelemetryLocked()
             Log.i(TAG, "Claimed USB DAC: $name (${parsed.uacVersion.label}) rates=$rates fu=${parsed.featureUnit} volRange=$volRange")
@@ -764,6 +843,27 @@ class UsbExclusiveDacController(private val context: Context) {
             }
         }
         _state.value = _state.value.copy(volumeMode = mode)
+    }
+
+    private fun resolveClock(conn: UsbDeviceConnection, parsed: UacParsedDevice, alt: UacAltSetting): Int {
+        val selector = parsed.terminalClocks[alt.terminalLink] ?: return 0
+        return UsbNegotiation.clock(parsed, selector) { id ->
+            val pin = ByteArray(1)
+            val n = conn.controlTransfer(0xA1, 0x01, 0x0100,
+                (id shl 8) or parsed.audioControlInterface, pin, 1, 250)
+            if (n == 1) pin[0].toInt() and 255 else 0
+        }
+    }
+
+    private fun readRate(conn: UsbDeviceConnection, alt: UacAltSetting, ac: Int, clock: Int): Int? {
+        val uac2 = alt.uacVersion == UacVersion.UAC_2
+        val buf = ByteArray(if (uac2) 4 else 3)
+        val count = if (uac2) {
+            conn.controlTransfer(0xA1, 0x01, 0x0100, (clock shl 8) or ac, buf, 4, 250)
+        } else {
+            conn.controlTransfer(0xA2, 0x81, 0x0100, alt.outEndpointAddress, buf, 3, 250)
+        }
+        return UsbNegotiation.decodeRate(buf, count)
     }
 
     private fun queryUac2SampleRates(conn: UsbDeviceConnection, acIntf: Int, clockId: Int): List<Int> {
@@ -852,7 +952,12 @@ class UsbExclusiveDacController(private val context: Context) {
 
     private fun updateErrorState(msg: String) {
         Log.e(TAG, msg)
-        _state.value = _state.value.copy(
+        failedId = detectedId
+        _info.value = info.value.copy(failure = msg)
+        val dev = findUsbAudioDevice()
+        _state.value = UsbExclusiveState(
+            deviceName = info.value.name, vendorId = dev?.vendorId ?: 0, productId = dev?.productId ?: 0,
+            hasPermission = dev?.let { usbManager.hasPermission(it) } == true,
             phase = UsbExclusivePhase.ERROR,
             statusDetail = msg
         )
@@ -861,15 +966,14 @@ class UsbExclusiveDacController(private val context: Context) {
     private fun buildStreamingDetail(
         devName: String,
         ver: UacVersion,
-        rateHz: Int,
         bitDepth: Int,
         subslotBytes: Int,
         isHs: Boolean,
         hasFb: Boolean
     ): String {
         val bus = if (isHs) "USB 2.0 HS" else "USB FS"
-        val sync = if (hasFb) "异步晶振反馈" else "精准微帧同步"
-        return "已独占直通 $devName（${ver.label} · $bus · $sync）：${AudioPathSnapshot.formatKhz(rateHz)} / ${bitDepth}-bit (${subslotBytes * 8}-bit 槽位)，完全绕过 HyperOS SRC"
+        val sync = if (hasFb) "显式反馈端点" else "无显式反馈端点"
+        return "已独占直通 $devName（${ver.label} · $bus · $sync） · ${bitDepth}-bit (${subslotBytes * 8}-bit 槽位)，完全绕过 HyperOS SRC"
     }
 
     private fun acquireWakeLock() {

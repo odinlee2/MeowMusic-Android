@@ -68,7 +68,7 @@ fun LivingTrackCapsule(
         shadowElevation = 6.dp,
         border = BorderStroke(1.dp, colors.glassBorder)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().then(if (colors.isJade) Modifier.silk(true) else if (colors.isClassic) Modifier.background(classicMetal) else Modifier)) {
+        Column(modifier = Modifier.fillMaxWidth().then(if (colors.isJade) Modifier.silk(true) else if (colors.isTape) Modifier.tapeMetal() else if (colors.isClassic) Modifier.background(classicMetal) else Modifier)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

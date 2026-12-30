@@ -173,7 +173,8 @@ fun NowPlayingView(
             onTogglePlayPause, onNext, onPrevious, onSeekTo, onCycleLoopMode, showLyricsFull,
             { showLyricsFull = !showLyricsFull }, onCycleLyricMode, { onToggleFavorite(track) },
             { onDownloadCurrent(track) }, { onInspectTrack(track) }, { showQueueSheet = true },
-            { showSignalPathSheet = true }, onSetCurrentVolume, modifier
+            { showSignalPathSheet = true }, onSetCurrentVolume, modifier,
+            motionVisible = !showSignalPathSheet && !showQueueSheet
         )
     } else Box(
         modifier = modifier
@@ -652,13 +653,13 @@ fun NowPlayingView(
                 )
                 val engineDetail = when {
                     audioPath.usbExclusiveReady && !audioPath.dspActive -> buildString {
-                        append("C++ USBFS UAC 2.0 独占直出（Bit-Perfect 物理硬旁路 · 4 MiB 环形缓冲 · 零浮点处理）")
+                        append("USBFS ${audioPath.usbUacVersionLabel} 独占输出 · DSP 旁路")
                         if (audioPath.usbAsyncFeedbackLocked && audioPath.usbAsyncFeedbackHz > 0) {
                             append("\n异步晶振时钟锁定：${audioPath.usbAsyncFeedbackHz} Hz")
                         }
                     }
                     audioPath.usbExclusiveReady && audioPath.dspActive -> buildString {
-                        append("64-bit 双精度 DSP 管线（解码线程上游处理 → 4 MiB 缓冲 → C++ UAC 2.0 原生采样率直出）")
+                        append("64-bit 双精度 DSP 管线（解码线程上游处理 → 4 MiB 缓冲 → ${audioPath.usbUacVersionLabel} 独占输出）")
                         if (audioPath.dspPeqActive) {
                             val autoStr = String.format(java.util.Locale.US, "%.1f", audioPath.dspAutoPreampDb)
                             val totalStr = String.format(java.util.Locale.US, "%.1f", audioPath.dspTotalPreampDb)
@@ -675,7 +676,7 @@ fun NowPlayingView(
                             append(" · 晶振锁定 ${audioPath.usbAsyncFeedbackHz} Hz")
                         }
                     }
-                    audioPath.bypassEnabled -> "ExoPlayer 零重采样 · 空 DSP 处理器链 · 32-bit Float 输出"
+                    audioPath.bypassEnabled -> audioPath.outputMode.label
                     else -> "Android 系统标准音频通路（AudioFlinger 混音）"
                 }
                 SignalNodeRow(
@@ -686,7 +687,12 @@ fun NowPlayingView(
                     step = "3. 硬件输出路由",
                     detail = if (audioPath.usbConnected) {
                         val uacTag = if (audioPath.usbUacVersionLabel.isNotBlank()) " · ${audioPath.usbUacVersionLabel}" else ""
-                        "${audioPath.usbDeviceName}$uacTag（${AudioPathSnapshot.formatKhz(audioPath.negotiatedSampleRateHz)} / ${audioPath.negotiatedEncodingLabel}）"
+                        val rate = when {
+                            audioPath.negotiatedSampleRateHz > 0 -> AudioPathSnapshot.formatKhz(audioPath.negotiatedSampleRateHz)
+                            audioPath.usbExclusiveStreaming -> "采样率未验证"
+                            else -> "系统协商或空闲"
+                        }
+                        "${audioPath.usbDeviceName}$uacTag（$rate / ${audioPath.negotiatedEncodingLabel}）"
                     } else {
                         "本机扬声器 / 蓝牙耳机（未检测到 USB 小尾巴）"
                     }
@@ -857,7 +863,7 @@ internal fun SynchronizedLyricStage(
     LaunchedEffect(active, lines, browsing, dragging, lyricMode) {
         if (!browsing && !dragging) list.animateScrollToItem(active.coerceAtLeast(0))
     }
-    val accent = if (jade) Color(0xFF005740) else if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
+    val accent = if (LenoTheme.colors.isTape) LenoTheme.colors.accentText else if (jade) Color(0xFF005740) else if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
     BoxWithConstraints(modifier) {
         val pad = (maxHeight * 0.46f - 22.dp).coerceAtLeast(0.dp)
         LazyColumn(

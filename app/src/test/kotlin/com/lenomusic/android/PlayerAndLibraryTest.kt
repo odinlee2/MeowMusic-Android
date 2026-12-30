@@ -5,6 +5,7 @@ import com.lenomusic.android.ui.screens.LibrarySort
 import com.lenomusic.android.ui.screens.libraryResults
 import com.lenomusic.android.ui.screens.wallIndex
 import com.lenomusic.android.ui.screens.wallTarget
+import com.lenomusic.android.ui.screens.wallSlot
 import com.lenomusic.android.ui.screens.wordProgress
 import com.lenomusic.engine.model.SongTrack
 import org.junit.Assert.*
@@ -35,6 +36,18 @@ class PlayerAndLibraryTest {
         assertEquals(0, wallIndex(12, 12))
         assertEquals(2, wallIndex(-10, 3))
         assertEquals(0, wallIndex(5, 1))
+    }
+
+    @Test fun reusedSleevesWrapWithoutLosingTheCentreOrDuplicatingSlots() {
+        for (pool in 3..19) for (mid in -42..42) {
+            val slots = (0 until pool).map { wallSlot(it, mid, pool) }
+            assertEquals(pool, slots.toSet().size)
+            assertEquals(mid, slots[wallIndex(mid, pool)])
+            assertTrue(slots.all { kotlin.math.abs(it - mid) <= pool / 2 })
+            assertEquals(1, slots.indices.count { slots[it] != wallSlot(it, mid + 1, pool) })
+        }
+        assertEquals(0, wallSlot(0, 1, 2))
+        assertEquals(1, wallSlot(1, 0, 2))
     }
 
     @Test fun dragSettlesToNearestCoverAndBoundsFastFlings() {

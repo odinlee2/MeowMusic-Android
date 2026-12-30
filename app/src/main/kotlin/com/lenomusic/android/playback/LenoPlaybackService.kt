@@ -94,11 +94,16 @@ class LenoPlaybackService : MediaSessionService() {
 
         // Seamlessly rebind AudioSink when USB exclusive mode becomes ready, released, or unplugged
         var rebindJob: Job? = null
+        usbAudioManager.onUsbCallStarted = {
+            rebindJob?.cancel()
+            player.pause()
+            if (exclusiveController.state.value.isClaimed) player.stop()
+        }
         exclusiveController.onExclusiveAvailabilityChanged = { change ->
             rebindJob?.cancel()
             rebindJob = serviceScope.launch {
                 val p = exoPlayer ?: return@launch
-                if (p.mediaItemCount <= 0) return@launch
+                if (p.mediaItemCount <= 0 || exclusiveController.callActive) return@launch
                 // The route snapshot may still describe the old DAC.
                 if (change == UsbRouteChange.DETACHED) p.pause()
                 val item = p.currentMediaItem
@@ -106,6 +111,14 @@ class LenoPlaybackService : MediaSessionService() {
                 if (change == UsbRouteChange.FALLBACK) {
                     // Respect player changes while the kernel driver reattaches.
                     delay(220L)
+                    if (exclusiveController.state.value.phase == UsbExclusivePhase.ERROR ||
+                        exclusiveController.systemProfile) {
+                        var retries = 8
+                        while (usbAudioManager.currentUsbDevice() == null && retries-- > 0) delay(100L)
+                        if (exclusiveController.callActive || p.currentMediaItem != item) return@launch
+                        // Avoid starting on the speaker when the kernel has not restored the DAC.
+                        if (usbAudioManager.currentUsbDevice() == null) p.pause()
+                    }
                 }
                 if (p.currentMediaItem == item && p.playbackState == Player.STATE_IDLE) {
                     p.prepare()
@@ -121,13 +134,18 @@ class LenoPlaybackService : MediaSessionService() {
         }
         val initialSnap = usbAudioManager.snapshot.value
         player.setPreferredAudioDevice(
-            if (initialSnap.bypassEnabled && !initialSnap.usbExclusiveReady) {
+            if (!exclusiveController.callActive && !exclusiveController.systemProfile && initialSnap.bypassEnabled && !initialSnap.usbExclusiveReady) {
                 usbAudioManager.currentUsbDevice()
             } else null
         )
 
         // Observe real decoded track audio format (sample rate / bit depth / codec)
         player.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // A buffered track or headset play command must not restart music over a call.
+                if (playWhenReady && usbAudioManager.usbCallActive) player.pause()
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 val audioFormat = tracks.groups
                     .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
@@ -168,7 +186,7 @@ class LenoPlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect { (bypass, _) ->
                     player.setPreferredAudioDevice(
-                        if (bypass && !usbAudioManager.snapshot.value.usbExclusiveReady) {
+                        if (!exclusiveController.callActive && !exclusiveController.systemProfile && bypass && !usbAudioManager.snapshot.value.usbExclusiveReady) {
                             usbAudioManager.currentUsbDevice()
                         } else null
                     )
@@ -193,6 +211,7 @@ class LenoPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         val app = application as? LenoMusicApp
+        app?.usbHiResAudioManager?.onUsbCallStarted = null
         app?.usbHiResAudioManager?.onPreferredDeviceChanged = null
         app?.usbHiResAudioManager?.exclusiveController?.onExclusiveAvailabilityChanged = null
         serviceScope.cancel()

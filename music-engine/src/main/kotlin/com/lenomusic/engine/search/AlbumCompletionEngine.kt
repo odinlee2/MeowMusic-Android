@@ -145,7 +145,7 @@ class AlbumCompletionEngine(
                     val tracks = runCatching {
                         SourceRegistry.get(src).fetchAlbumTracks(http, aid, albumTitle, artistName)
                     }.getOrDefault(emptyList())
-                    src to tracks
+                    src to tracks.mapIndexed { i, track -> track.copy(albumPosition = i + 1) }
                 }
             }.awaitAll()
         }
@@ -166,6 +166,7 @@ class AlbumCompletionEngine(
                     reused.copy(
                         album = reused.album.ifBlank { t.album },
                         albumId = reused.albumId.ifBlank { t.albumId },
+                        albumPosition = if (reused.albumId.isBlank() || reused.albumId == t.albumId) t.albumPosition else 0,
                         coverUrl = reused.coverUrl.ifBlank { t.coverUrl },
                         durationSec = if (reused.durationSec > 0) reused.durationSec else t.durationSec
                     )

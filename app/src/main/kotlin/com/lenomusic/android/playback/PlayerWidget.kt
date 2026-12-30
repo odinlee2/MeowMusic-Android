@@ -69,6 +69,7 @@ class PlayerWidget : AppWidgetProvider() {
             return RemoteViews(context.packageName, R.layout.player_widget).apply {
                 setInt(R.id.widget_root, "setBackgroundResource", when (style) {
                     AppStyle.CLASSIC -> R.drawable.widget_steel
+                    AppStyle.WALKMAN -> R.drawable.widget_tape
                     AppStyle.JADE -> R.drawable.widget_jade
                     AppStyle.MODERN -> R.drawable.widget_ink
                 })

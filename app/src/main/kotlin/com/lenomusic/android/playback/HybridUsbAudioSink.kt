@@ -78,6 +78,9 @@ class HybridUsbAudioSink(
         startMediaTimeUs = 0L
         handledEndOfStream = false
 
+        if (usbController.isReadyForStreaming() && !isSupportedRawPcm(inputFormat)) {
+            usbController.failStream("解码格式不适合独占输出")
+        }
         if (usbController.isReadyForStreaming() && isSupportedRawPcm(inputFormat)) {
             val nativeEnc = exoToNativeEncoding(inputFormat.pcmEncoding)
             val bits = exoToBitDepth(inputFormat.pcmEncoding)
@@ -131,6 +134,7 @@ class HybridUsbAudioSink(
             return fallbackSink.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         }
         if (usbController.hasStreamError()) {
+            if (usbController.onExclusiveAvailabilityChanged != null) return usbController.failStream("USB 等时传输中断")
             val fmt = configuredFormat ?: Format.Builder().build()
             throw AudioSink.WriteException(-1, fmt, false)
         }
@@ -140,6 +144,7 @@ class HybridUsbAudioSink(
         }
         val consumed = usbController.writePcm(buffer, inputEncoding, inputChannels)
         if (consumed < 0) {
+            if (usbController.onExclusiveAvailabilityChanged != null) return usbController.failStream("USB 写入失败（$consumed）")
             val fmt = configuredFormat ?: Format.Builder().build()
             throw AudioSink.WriteException(consumed, fmt, false)
         }

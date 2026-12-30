@@ -36,7 +36,7 @@ internal class LibraryIndex(initial: List<IndexedSong>) {
             val modified = file.lastModified()
             val lrc = File(file.parentFile, "${file.nameWithoutExtension}.lrc")
             val signature = buildString {
-                append(file.length())
+                append("album-v2:").append(file.length())
                 for (side in listOf(lrc, File(file.parentFile, "${file.nameWithoutExtension}.jpg"),
                     File(file.parentFile, "${file.nameWithoutExtension}.png"))) {
                     append(':').append(side.lastModified()).append(':').append(side.length())

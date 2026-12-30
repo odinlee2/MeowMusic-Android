@@ -296,6 +296,7 @@ object KuwoSource : MusicSourceAdapter {
                     artist = artist,
                     album = alb,
                     albumId = aid,
+                    trackNumber = s["track"]?.jsonPrimitive?.intOrNull ?: 0,
                     durationSec = dur,
                     ext = "",
                     sizeBytes = 0L,

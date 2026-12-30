@@ -62,6 +62,7 @@ private val gloss = Brush.verticalGradient(
 )
 
 fun Modifier.musicCanvas(colors: LenoExtendedColors): Modifier {
+    if (colors.isTape) return tapeMetal(dark = true)
     if (colors.isJade) return silk()
     if (!colors.isClassic) return background(colors.surfaceCanvas)
     return background(colors.surfaceCanvas).drawBehind {
@@ -94,11 +95,13 @@ fun Modifier.tableBevel(): Modifier {
 }
 
 fun Modifier.musicGroup(colors: LenoExtendedColors): Modifier =
-    if (colors.isJade) border(0.75.dp, gold, RoundedCornerShape(10.dp))
+    if (colors.isTape) border(1.dp, colors.glassBorder, RoundedCornerShape(9.dp))
+    else if (colors.isJade) border(0.75.dp, gold, RoundedCornerShape(10.dp))
     else if (!colors.isClassic) this else
     shadow(1.dp, RoundedCornerShape(11.dp)).border(1.dp, edge, RoundedCornerShape(11.dp))
 
 fun Modifier.musicCover(colors: LenoExtendedColors): Modifier {
+    if (colors.isTape) return border(1.dp, colors.glassBorder, RoundedCornerShape(4.dp)).padding(2.dp)
     if (colors.isJade) return mount(2.dp)
     if (!colors.isClassic) return this
     val shape = RoundedCornerShape(4.dp)
@@ -124,6 +127,7 @@ fun ClassicBar(
     leading: @Composable () -> Unit = {},
     trailing: @Composable () -> Unit = {}
 ) {
+    if (LenoTheme.colors.isTape) return TapeBar(title, onBack, pinned, leading, trailing)
     if (LenoTheme.colors.isJade) {
         Box(Modifier.fillMaxWidth().zIndex(if (pinned) 1f else 0f)
             .padding(bottom = if (pinned) 0.dp else 12.dp).silk(ruled = true)
@@ -162,6 +166,7 @@ fun ClassicBar(
 
 @Composable
 fun ClassicKey(label: String, onClick: () -> Unit, icon: ImageVector? = null, enabled: Boolean = true) {
+    if (LenoTheme.colors.isTape) return TapeKey(label, onClick, icon, enabled = enabled)
     if (LenoTheme.colors.isJade) return JadeKey(label, onClick, icon, enabled)
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
@@ -220,11 +225,13 @@ fun AppearancePicker(current: AppStyle, onChange: (AppStyle) -> Unit) {
                     .padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     val retro = style == AppStyle.CLASSIC
                     val jade = style == AppStyle.JADE
-                    val tint = if (jade) pine else if (retro) Color.White else LightExtendedColors.accentFill
+                    val tape = style == AppStyle.WALKMAN
+                    val tint = if (tape) tapeOrange else if (jade) pine else if (retro) Color.White else LightExtendedColors.accentFill
                     Box(Modifier.fillMaxWidth().height(98.dp).clip(RoundedCornerShape(6.dp))
-                        .background(if (retro) Color(0xFF20232A) else if (jade) paper else Color(0xFFFFE4EB)),
+                        .background(if (tape) TapeColors.surfaceElevated else if (retro) Color(0xFF20232A) else if (jade) paper else Color(0xFFFFE4EB)),
                         contentAlignment = Alignment.Center) {
-                        if (jade) Landscape(Modifier.matchParentSize(), portrait = true)
+                        if (tape) TapePreview()
+                        else if (jade) Landscape(Modifier.matchParentSize(), portrait = true)
                         else Box(Modifier.padding(bottom = 19.dp).size(46.dp).clip(CircleShape)
                             .background(if (retro) classicMetal else Brush.verticalGradient(listOf(Color.White, Color(0xFFFFB8C9)))),
                             contentAlignment = Alignment.Center) {
@@ -238,6 +245,7 @@ fun AppearancePicker(current: AppStyle, onChange: (AppStyle) -> Unit) {
                             modifier = Modifier.align(Alignment.TopEnd).size(20.dp).background(Color.White, CircleShape))
                     }
                     Text(style.label, Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.labelLarge,
+                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = colors.textPrimary)
                 }
             }

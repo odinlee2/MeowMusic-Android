@@ -26,6 +26,7 @@ import com.lenomusic.engine.library.LibraryHealthIssue
 import com.lenomusic.engine.library.LibraryMaintenanceEngine
 import com.lenomusic.engine.library.UpgradeResult
 import com.lenomusic.engine.lyric.LyricFetcher
+import com.lenomusic.engine.model.AlbumOrder
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadOptions
 import com.lenomusic.engine.model.DownloadStatus
@@ -188,9 +189,15 @@ class MusicRepository(
 
     private val migrationLock = Mutex()
     private val scanLock = Mutex()
+    private val albumOrders by lazy { AlbumOrderCache(context, http) }
     private val libraryIndex by lazy { LibraryIndex(database.loadLibraryIndex()) }
 
     init {
+        scope.launch {
+            localTracksFlow.collect { tracks ->
+                albumOrders.resolve(tracks, settings.settingsFlow.first().enabledSources, ::publishOrder)
+            }
+        }
         scope.launch {
             settings.settingsFlow.distinctUntilChangedBy { it.downloadWorkers }.collect { s ->
                 queue.resize(s.downloadWorkers)
@@ -295,6 +302,20 @@ class MusicRepository(
         enabledSources = enabledSources
     )
 
+    private suspend fun publishOrder(positions: Map<SongTrack, Int>) {
+        scanLock.withLock {
+            _localTracks.value = _localTracks.value.map { t ->
+                positions[t]?.let { t.copy(albumPosition = it) } ?: t
+            }
+        }
+    }
+
+    fun resolveOpenAlbum(tracks: List<SongTrack>) {
+        scope.launch {
+            albumOrders.lookup(tracks, settings.settingsFlow.first().enabledSources, ::publishOrder)
+        }
+    }
+
     fun refreshLocalLibrary(force: Boolean = false) {
         scope.launch { updateLibrary(force = force) }
     }
@@ -302,7 +323,7 @@ class MusicRepository(
     private suspend fun updateLibrary(paths: List<File>? = null, force: Boolean = false) = scanLock.withLock {
         val entries = scanLocalAudioFiles(paths, force)
         _trackLanguages.value = entries.associate { it.track.localPath to it.language }
-        _localTracks.value = entries.map { it.track }
+        _localTracks.value = albumOrders.cached(entries.map { it.track })
     }
 
     private val embeddedCoverCacheDir: File
@@ -343,9 +364,15 @@ class MusicRepository(
         }
 
         // Index download history by outputPath and title+artist as cover/source fallback
-        val historyEntries = database.historyFlow.value
-        val historyByPath = historyEntries.associateBy { it.outputPath }
-        val historyTracksByTitle by lazy { historyEntries.mapNotNull { entry ->
+        val historyEntries by lazy {
+            val recent = database.historyFlow.value
+            val rows = if (recent.size >= 200 && (paths == null || paths.any { file ->
+                    recent.none { it.outputPath == file.absolutePath }
+                })) database.libraryHistory() else recent
+            rows.filter { it.status == DownloadStatus.COMPLETED }
+        }
+        val historyByPath by lazy { historyEntries.asReversed().associateBy { it.outputPath } }
+        val historyTracksByTitle by lazy { historyEntries.asReversed().mapNotNull { entry ->
             database.decodeTrack(entry.trackJson)?.let { "${entry.title.lowercase()}|${entry.artist.lowercase()}" to it }
         }.toMap() }
 
@@ -359,6 +386,8 @@ class MusicRepository(
             var title = parsedName
             var artist = parsedArtist
             var album = ""
+            var disc = 0
+            var number = 0
             var durationSec = 0
             val parentFolder = file.parentFile
             val sidecarCover = File(parentFolder, "$stem.jpg").takeIf { it.length() > 128 }
@@ -375,6 +404,8 @@ class MusicRepository(
                         ?.takeIf { it.isNotBlank() }?.let { artist = it }
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                         ?.takeIf { it.isNotBlank() }?.let { album = it }
+                    disc = AlbumOrder.number(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER))
+                    number = AlbumOrder.number(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER))
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.let { durationSec = (it / 1000L).toInt() }
                     if (sidecarCover == null) embeddedArt = retriever.embeddedPicture
@@ -387,6 +418,10 @@ class MusicRepository(
             val historyTrack = historyEntry?.let { database.decodeTrack(it.trackJson) }
                 ?: historyTracksByTitle["${title.lowercase()}|${artist.lowercase()}"]
 
+            val original = historyTrack?.takeIf {
+                (historyEntry != null || album.isNotBlank()) &&
+                    (album.isBlank() || it.album.isBlank() || it.album.trim().equals(album.trim(), true))
+            }
             val coverUri = when {
                 sidecarCover != null -> Uri.fromFile(sidecarCover).toString()
                 embeddedArt != null && embeddedArt!!.size > 128 -> {
@@ -405,7 +440,11 @@ class MusicRepository(
                 id = historyTrack?.id?.ifBlank { file.name } ?: file.name,
                 name = title,
                 artist = artist.ifBlank { "本地曲目" },
-                album = album,
+                album = album.ifBlank { original?.album.orEmpty() },
+                albumId = original?.albumId.orEmpty(),
+                discNumber = disc,
+                trackNumber = number,
+                albumPosition = original?.albumPosition ?: 0,
                 playlistName = detectPlaylistFromPath(file),
                 durationSec = durationSec,
                 ext = file.extension.lowercase(),

@@ -84,7 +84,11 @@ data class SongTrack(
     val directUrl: String = "",
     val coverUrl: String = "",
     val localPath: String = "",
-    val probeState: ProbeState = ProbeState.READY
+    val probeState: ProbeState = ProbeState.READY,
+    val discNumber: Int = 0,
+    val trackNumber: Int = 0,
+    // Flat position in the source's album listing, independent of playlist numbering.
+    val albumPosition: Int = 0
 ) {
     val uniqueKey: String get() = "${source.id}:$id"
 

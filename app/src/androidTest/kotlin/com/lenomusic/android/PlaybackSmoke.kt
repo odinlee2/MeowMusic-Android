@@ -41,6 +41,12 @@ import java.util.concurrent.TimeUnit
 
 /** Run with adb shell am instrument -w com.lenomusic.android.test/com.lenomusic.android.PlaybackSmoke */
 class PlaybackSmoke : Instrumentation() {
+    private var albumName = ""
+    private var tape = false
+    private var usbPreview = false
+    private var scroll = false
+    private var flip = false
+    private var motion = false
     private var jade = false
     private var preview = false
     private var library = false
@@ -48,6 +54,12 @@ class PlaybackSmoke : Instrumentation() {
     private var mediaPages = false
 
     override fun onCreate(arguments: Bundle?) {
+        albumName = arguments?.getString("album").orEmpty()
+        tape = arguments?.getString("preview") == "tape"
+        usbPreview = arguments?.getString("preview") == "usb"
+        scroll = arguments?.getString("preview") == "scroll"
+        flip = arguments?.getString("preview") == "flip"
+        motion = arguments?.getString("preview") == "motion"
         jade = arguments?.getString("preview") == "jade"
         mediaPages = arguments?.getString("preview") == "pages"
         deck = arguments?.getString("preview") == "deck"
@@ -61,6 +73,51 @@ class PlaybackSmoke : Instrumentation() {
         waitForIdleSync()
         val app = targetContext.applicationContext as LenoMusicApp
         runBlocking { app.playbackReady.await() }
+        if (albumName.isNotBlank()) {
+            val result = runCatching {
+                val activity = portraitActivity(app)
+                val flow = app.repository.localTracksFlow
+                fun album() = com.lenomusic.engine.model.TrackClassifier.groupByAlbum(flow.value)
+                    .firstOrNull { it.title == albumName }
+                runBlocking { kotlinx.coroutines.withTimeout(15000) { flow.first { album() != null } } }
+                val target = checkNotNull(album())
+                runOnMainSync {
+                    ViewModelProvider(activity)[AppViewModel::class.java].navigateLibrary(
+                        com.lenomusic.android.ui.state.LibraryRoute.AlbumDetail(target.key))
+                }
+                runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(20000) {
+                        flow.first { album()?.tracks?.all { it.trackNumber > 0 || it.albumPosition > 0 } == true }
+                    }
+                }
+                Thread.sleep(4500)
+                checkNotNull(album()).tracks.joinToString { t ->
+                    com.lenomusic.engine.model.AlbumOrder.label(t) + " " + t.name
+                }
+            }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("order", result.getOrElse { it.stackTraceToString() })
+            })
+            return
+        }
+        if (motion || flip || scroll || usbPreview || tape) {
+            val result = runCatching {
+                val activity = portraitActivity(app)
+                try {
+                    if (tape) previewTape(app, activity) { lastActivity ?: activity }
+                    else if (usbPreview) previewUsb(activity)
+                    else if (scroll) measureScroll(app, activity) { lastActivity ?: activity }
+                    else if (flip) previewFlip(app, activity) { lastActivity ?: activity }
+                    else previewMotion(app, activity) { lastActivity ?: activity }
+                } finally {
+                    runOnMainSync { lastActivity?.finish() }
+                }
+            }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("motion", result.exceptionOrNull()?.stackTraceToString() ?: "ok")
+            })
+            return
+        }
         if (jade) {
             previewJade(app)
             finish(Activity.RESULT_OK, Bundle())

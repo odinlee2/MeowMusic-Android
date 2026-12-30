@@ -379,7 +379,10 @@ class PlaybackController(
         if (state.value.isBuffering && activeId == null) return
         if (player == null || activeId == null || completed || state.value.errorMessage.isNotBlank()) {
             start(state.value.order, if (completed) 0L else state.value.positionMs)
-        } else if (player.playWhenReady) player.pause() else player.play()
+        } else if (player.playWhenReady) player.pause() else {
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {

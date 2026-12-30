@@ -38,9 +38,10 @@ data class LenoExtendedColors(
     val chipContainer: Color,
     val isDark: Boolean,
     val isClassic: Boolean = false,
-    val isJade: Boolean = false
+    val isJade: Boolean = false,
+    val isTape: Boolean = false
 ) {
-    val usesBar get() = isClassic || isJade
+    val usesBar get() = isClassic || isJade || isTape
 }
 
 internal val LightExtendedColors = LenoExtendedColors(
@@ -170,6 +171,7 @@ fun LenoMusicTheme(
 ) {
     val ext = when {
         style == AppStyle.CLASSIC -> ClassicColors
+        style == AppStyle.WALKMAN -> TapeColors
         style == AppStyle.JADE -> JadeColors
         darkTheme -> DarkExtendedColors
         else -> LightExtendedColors
@@ -204,7 +206,11 @@ fun LenoMusicTheme(
         )
     }
 
-    val scheme = if (ext.isJade) jadeScheme(m3Scheme) else if (ext.isClassic) m3Scheme.copy(
+    val scheme = if (ext.isTape) m3Scheme.copy(
+        primaryContainer = ext.surfaceElevated, onPrimaryContainer = ext.accentText,
+        secondaryContainer = ext.chipContainer, onSecondaryContainer = ext.textPrimary,
+        surfaceContainer = ext.surfaceCard, surfaceContainerHigh = ext.surfaceElevated
+    ) else if (ext.isJade) jadeScheme(m3Scheme) else if (ext.isClassic) m3Scheme.copy(
         primaryContainer = Color(0xFFD1E4F8),
         secondaryContainer = Color(0xFFCBDEEF),
         onSecondaryContainer = Color(0xFF123B6B),

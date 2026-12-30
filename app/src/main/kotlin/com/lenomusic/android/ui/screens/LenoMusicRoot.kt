@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -205,7 +204,14 @@ fun LenoMusicRoot(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(colors.surfaceCanvas)) {
+    val motionScene = when {
+        !colors.isJade || showDspStudio || showLibraryTools || showPlaylistImport || inspectTrack != null || deleteCandidate != null -> null
+        showSettings -> JadeScene.Preview
+        wallVisible -> JadeScene.Wall
+        showNowPlaying && playback.currentTrack != null -> JadeScene.Player
+        else -> JadeScene.Banner
+    }
+    JadeSurface(Modifier.fillMaxSize().background(colors.surfaceCanvas), motionScene, settings.jadeMist, settings.jadeRipples) {
         val isExpanded = maxWidth >= 600.dp && maxHeight >= 560.dp
 
         if (isExpanded) {
@@ -435,6 +441,7 @@ fun LenoMusicRoot(
         if (wallVisible) {
             AlbumWall(
                 albums = wallAlbums, current = playback.currentTrack, playing = playback.isPlaying,
+                resolveOrder = viewModel::resolveOpenAlbum,
                 close = closeAlbumWall, onPlay = viewModel::playFromList,
                 toggle = viewModel::togglePlayPause, previous = viewModel::previousTrack, next = viewModel::nextTrack,
                 showPlayer = {
@@ -457,6 +464,8 @@ fun LenoMusicRoot(
                 onBack = viewModel::closeSettings,
                 onToggleSource = viewModel::toggleSource,
                 onSetStyle = viewModel::setStyle,
+                onSetJadeMist = viewModel::setJadeMist,
+                onSetJadeRipples = viewModel::setJadeRipples,
                 onSetLimit = viewModel::setLimitPerSource,
                 onSetDedupeSearch = viewModel::setDedupeSearchResults,
                 onSetWorkers = viewModel::setDownloadWorkers,
@@ -481,6 +490,8 @@ fun LenoMusicRoot(
                 onSetCurrentDeviceVolume = viewModel::setCurrentDeviceVolume,
                 onSetSavedDeviceVolume = viewModel::setSavedVolumeForDevice,
                 onRefreshUsbStatus = viewModel::refreshUsbAudioStatus,
+                dac = viewModel.dacInfo.collectAsStateWithLifecycle().value,
+                onUsbProfile = viewModel::setUsbProfile,
                 onRequestPublicStorageAccess = onRequestPublicStorageAccess,
                 onMigrateLegacyTracks = viewModel::migrateLegacyTracksNow,
                 previewCacheBytes = viewModel.previewCacheBytes.collectAsStateWithLifecycle().value,
@@ -637,13 +648,13 @@ fun LenoMusicRoot(
 @Composable
 private fun ThemedTabs(activeTab: RootTab, downloads: Int, select: (RootTab) -> Unit) {
     val jade = LenoTheme.colors.isJade
-    Row(Modifier.fillMaxWidth().then(if (jade) Modifier.silk(true) else Modifier.background(classicTabGlass)).selectableGroup().padding(4.dp)) {
+    Row(Modifier.fillMaxWidth().then(if (jade) Modifier.silk(true) else if (LenoTheme.colors.isTape) Modifier.tapeMetal() else Modifier.background(classicTabGlass)).selectableGroup().padding(4.dp)) {
         RootTab.entries.forEach { tab ->
             val selected = activeTab == tab
-            val tint = if (jade) pine else if (selected) Color(0xFF6FCEFF) else Color(0xFFCCCCD1)
+            val tint = if (jade) pine else if (selected && LenoTheme.colors.isTape) tapeOrange else if (selected) Color(0xFF6FCEFF) else Color(0xFFCCCCD1)
             Column(
                 Modifier.weight(1f).background(
-                    if (!jade && selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                    if (selected && LenoTheme.colors.isTape) Color(0x88000911) else if (!jade && selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
                     RoundedCornerShape(6.dp)
                 ).selectable(selected, role = Role.Tab) { select(tab) }.padding(vertical = 5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally

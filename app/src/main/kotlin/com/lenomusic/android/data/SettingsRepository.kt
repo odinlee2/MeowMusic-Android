@@ -24,7 +24,8 @@ private val Context.lenoDataStore by preferencesDataStore(name = "lenomusic_sett
 enum class AppStyle(val key: String, val label: String) {
     MODERN("modern", "现代简约"),
     CLASSIC("classic", "经典拟物"),
-    JADE("jade", "青山听雨");
+    JADE("jade", "青山听雨"),
+    WALKMAN("walkman", "经典随身听");
 
     companion object {
         fun fromPreference(key: String?, legacyClassic: Boolean?) =
@@ -57,6 +58,8 @@ data class AppSettings(
     val fixedDigitalVolume: Boolean = false,
     val rememberDeviceVolume: Boolean = true,
     val style: AppStyle = AppStyle.MODERN,
+    val jadeMist: Boolean = true,
+    val jadeRipples: Boolean = true,
     val deviceVolumes: Map<String, Int> = emptyMap()
 ) {
     fun toDownloadOptions(
@@ -106,6 +109,8 @@ class SettingsRepository(private val context: Context) {
         val USB_DIRECT_BYPASS = booleanPreferencesKey("usb_direct_bypass")
         val FIXED_DIGITAL_VOLUME = booleanPreferencesKey("fixed_digital_volume")
         val REMEMBER_DEVICE_VOLUME = booleanPreferencesKey("remember_device_volume")
+        val JADE_MIST = booleanPreferencesKey("jade_mist")
+        val JADE_RIPPLES = booleanPreferencesKey("jade_ripples")
         val STYLE = stringPreferencesKey("appearance")
         val CLASSIC_STYLE = booleanPreferencesKey("classic_style")
         val DEVICE_VOLUMES_JSON = stringPreferencesKey("device_volumes_json")
@@ -144,11 +149,21 @@ class SettingsRepository(private val context: Context) {
             usbDirectBypass = prefs[Keys.USB_DIRECT_BYPASS] ?: true,
             fixedDigitalVolume = prefs[Keys.FIXED_DIGITAL_VOLUME] ?: false,
             rememberDeviceVolume = prefs[Keys.REMEMBER_DEVICE_VOLUME] ?: true,
+            jadeMist = prefs[Keys.JADE_MIST] ?: true,
+            jadeRipples = prefs[Keys.JADE_RIPPLES] ?: true,
             style = AppStyle.fromPreference(prefs[Keys.STYLE], prefs[Keys.CLASSIC_STYLE]),
             deviceVolumes = prefs[Keys.DEVICE_VOLUMES_JSON]
                 ?.let { raw -> runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrNull() }
                 .orEmpty()
         )
+    }
+
+    suspend fun updateJadeMist(enabled: Boolean) {
+        context.lenoDataStore.edit { it[Keys.JADE_MIST] = enabled }
+    }
+
+    suspend fun updateJadeRipples(enabled: Boolean) {
+        context.lenoDataStore.edit { it[Keys.JADE_RIPPLES] = enabled }
     }
 
     suspend fun updateStyle(style: AppStyle) {

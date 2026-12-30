@@ -177,7 +177,7 @@ internal fun JadeSection(title: String, loading: Boolean = false) {
 @Composable
 internal fun JadeRadio(summary: String, loading: Boolean, hasQueue: Boolean, play: () -> Unit, refresh: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).border(BorderStroke(1.dp, brass))) {
-        Landscape(Modifier.matchParentSize())
+        RiverPanel(Modifier.matchParentSize())
         Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(
             0f to paper, 0.4f to paper.copy(alpha = 0.86f), 0.84f to Color.Transparent)).padding(16.dp)) {
             Text("私人漫游 FM", style = MaterialTheme.typography.headlineSmall, color = pine)

@@ -50,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +66,7 @@ import com.lenomusic.android.ui.components.MetaBadge
 import com.lenomusic.android.ui.components.SongRowItem
 import com.lenomusic.android.ui.state.LibraryRoute
 import com.lenomusic.android.ui.theme.*
+import com.lenomusic.engine.model.AlbumOrder
 import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.ArtistGroup
 import com.lenomusic.engine.model.FormatUtils
@@ -234,7 +236,12 @@ fun LibraryScreen(
         )
 
         is LibraryRoute.AlbumDetail -> {
-            val album = albums.firstOrNull { it.key == route.albumKey }
+            val album = remember(localTracks, route.albumKey) {
+                TrackClassifier.groupByAlbum(localTracks).firstOrNull { it.key == route.albumKey }
+            }
+            LaunchedEffect(route.albumKey, album?.tracks?.size) {
+                album?.let { viewModel.resolveOpenAlbum(it.tracks) }
+            }
             AlbumDetailView(
                 album = album,
                 currentPlayingKey = currentPlayingKey,
@@ -323,10 +330,10 @@ private fun LibraryHomeView(
             item {
                 if (colors.isJade) {
                     Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(94.dp)) {
-                        Landscape(Modifier.matchParentSize())
+                        RiverPanel(Modifier.matchParentSize())
                         CatSeal(Modifier.align(Alignment.BottomEnd).padding(10.dp).size(22.dp))
                     }
-                } else if (colors.isClassic) Spacer(Modifier.height(12.dp)) else Row(
+                } else if (colors.isTape) TapeBanner() else if (colors.isClassic) Spacer(Modifier.height(12.dp)) else Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
@@ -569,7 +576,7 @@ private fun LibraryHomeView(
                     val classic = colors.isClassic
                     Surface(
                         color = colors.surfaceCard,
-                        modifier = if (colors.isJade) Modifier.fillMaxWidth().padding(horizontal = 16.dp).musicGroup(colors)
+                        modifier = if (colors.isJade || colors.isTape) Modifier.fillMaxWidth().padding(horizontal = 16.dp).musicGroup(colors)
                             else if (classic) Modifier.fillMaxWidth().padding(horizontal = 16.dp).tableBevel()
                             else Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(if (colors.usesBar) 11.dp else 0.dp)
@@ -956,6 +963,7 @@ private fun AlbumDetailView(
                         isPlayingCurrent = currentPlayingKey == track.uniqueKey,
                         isDownloaded = true,
                         showSourceBadge = false,
+                        titlePrefix = AlbumOrder.label(track),
                         onClick = { onPlayTrack(album.tracks, index) },
                         onMoreClick = { onInspectTrack(track) }
                     )

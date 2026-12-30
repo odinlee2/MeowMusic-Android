@@ -129,6 +129,7 @@ fun DownloadsScreen(
     val totalSpeed = activeTasks.sumOf { it.speedBytesPerSec }
 
     val albums = remember(localTracks) { TrackClassifier.groupByAlbum(localTracks) }
+    val downloads = remember(localTracks) { TrackClassifier.downloadedOrder(localTracks, albums) }
     val artists = remember(localTracks) { TrackClassifier.groupByArtist(localTracks) }
     val languages = remember(localTracks, trackLanguages) { TrackClassifier.groupByLanguage(localTracks, trackLanguages) }
     val losslessTracks = remember(localTracks) { localTracks.filter { it.isLossless } }
@@ -477,7 +478,7 @@ fun DownloadsScreen(
 
                     when (category) {
                         DownloadsCategory.ALL -> {
-                            itemsIndexed(localTracks, key = { _, t -> "dl_all_${t.localPath}" }) { idx, track ->
+                            itemsIndexed(downloads, key = { _, t -> "dl_all_${t.localPath}" }) { idx, track ->
                                 Surface(color = colors.surfaceCard, modifier = Modifier.fillMaxWidth()) {
                                     Column {
                                         SongRowItem(
@@ -485,10 +486,10 @@ fun DownloadsScreen(
                                             isPlayingCurrent = currentPlayingKey == track.uniqueKey,
                                             isDownloaded = true,
                                             showSourceBadge = false,
-                                            onClick = { onPlayLocal(localTracks, idx) },
+                                            onClick = { onPlayLocal(downloads, idx) },
                                             onMoreClick = { onInspectTrack(track) }
                                         )
-                                        if (idx < localTracks.lastIndex) {
+                                        if (idx < downloads.lastIndex) {
                                             HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = colors.hairline)
                                         }
                                     }

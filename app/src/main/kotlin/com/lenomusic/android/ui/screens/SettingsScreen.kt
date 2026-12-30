@@ -1,5 +1,13 @@
 package com.lenomusic.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.lenomusic.android.BuildConfig
+import com.lenomusic.android.playback.DacInfo
+import com.lenomusic.android.playback.UsbProfile
 import com.lenomusic.android.data.AppStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +76,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onToggleSource: (SourceId) -> Unit,
     onSetStyle: (AppStyle) -> Unit,
+    onSetJadeMist: (Boolean) -> Unit,
+    onSetJadeRipples: (Boolean) -> Unit,
     onSetLimit: (Int) -> Unit,
     onSetDedupeSearch: (Boolean) -> Unit,
     onSetWorkers: (Int) -> Unit,
@@ -92,6 +102,8 @@ fun SettingsScreen(
     onSetCurrentDeviceVolume: (Int) -> Unit,
     onSetSavedDeviceVolume: (String, Int) -> Unit,
     onRefreshUsbStatus: () -> Unit,
+    dac: DacInfo,
+    onUsbProfile: (String, UsbProfile) -> Unit,
     onRequestPublicStorageAccess: () -> Unit,
     onMigrateLegacyTracks: () -> Unit,
     previewCacheBytes: Long,
@@ -130,6 +142,16 @@ fun SettingsScreen(
         ) {
             item("appearance") {
                 AppearancePicker(settings.style, onSetStyle)
+            }
+
+            if (colors.isJade) item("jadeMotion") {
+                SettingsGroup(title = "青山听雨 · 画卷动效") {
+                    JadePreview()
+                    SwitchRow("动态云雾", "山间薄雾随风缓缓移动", settings.jadeMist, onSetJadeMist)
+                    SwitchRow("水波涟漪", "轻点水面或翻动专辑，泛起涟漪", settings.jadeRipples, onSetJadeRipples)
+                    Text("省电模式或系统关闭动画时，画卷保持静止。", color = colors.textSecondary,
+                        style = MaterialTheme.typography.labelMedium)
+                }
             }
 
             item("transitions") {
@@ -246,7 +268,7 @@ fun SettingsScreen(
                                     AudioPathSnapshot.formatKhz(it)
                                 }
                                 Text(
-                                    text = "硬件支持采样率：$ratesText",
+                                    text = "${if (isExclusive) "设备报告" else "系统报告"}的采样率  $ratesText",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary
                                 )
@@ -267,6 +289,8 @@ fun SettingsScreen(
                     }
 
                     Spacer(Modifier.height(10.dp))
+                    UsbCompatibility(dac, audioPath, onUsbProfile)
+                    Spacer(Modifier.height(10.dp))
 
                     OutlinedButton(
                         onClick = onOpenDspStudio,
@@ -286,8 +310,8 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
 
                     SwitchRow(
-                        title = "USB 独占直通（自研 UAC 2.0 驱动绕过 SRC）",
-                        subtitle = "直接接管 USB 等时端点，完全绕过 Android AudioFlinger / HyperOS SRC，支持 384kHz/32-bit 原码直出与 64-bit DSP",
+                        title = "USB 独占直通（UAC 1.0 / 2.0）",
+                        subtitle = "输出规格取决于设备和音源。来电时暂停音乐并释放 USB 独占，通话耳机和麦克风由系统选择。挂断后点播放继续。",
                         checked = settings.usbDirectBypass,
                         onCheckedChange = onSetUsbDirectBypass
                     )
@@ -755,5 +779,46 @@ private fun SwitchRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedThumbColor = colors.surfaceCard, checkedTrackColor = colors.signalSuccess)
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UsbCompatibility(dac: DacInfo, path: AudioPathSnapshot, select: (String, UsbProfile) -> Unit) {
+    val colors = LenoTheme.colors
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("USB 兼容性", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+        if (dac.model.isNotBlank()) {
+            Text("型号 ${dac.model}  ·  ${dac.version.ifBlank { "待检测" }}", color = colors.textSecondary,
+                style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                UsbProfile.entries.forEach { profile ->
+                    FilterChip(selected = profile == dac.profile, onClick = { select(dac.model, profile) },
+                        label = { Text(profile.label) })
+                }
+            }
+            Text(if (path.bypassEnabled) dac.profile.hint else "全局独占已关闭，开启后使用此型号的设置。",
+                color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            if (dac.formats.isNotEmpty()) {
+                Text(dac.clock + "  ·  " + dac.verification, color = colors.textPrimary,
+                    style = MaterialTheme.typography.bodySmall)
+                Text(dac.formats.joinToString("\n"), color = colors.textSecondary,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            if (dac.failure.isNotBlank()) {
+                Text("已退出独占。点上方刷新可重新尝试。", color = colors.accentText,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        } else {
+            Text("接入小尾巴后，可为该型号保存独占策略。", color = colors.textSecondary,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedButton(onClick = {
+            val report = dac.report(path, BuildConfig.VERSION_NAME, Build.VERSION.SDK_INT)
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText("USB 音频诊断", report))
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "已复制 USB 诊断报告", Toast.LENGTH_SHORT).show()
+        }, modifier = Modifier.fillMaxWidth()) { Text("复制 USB 诊断报告") }
     }
 }

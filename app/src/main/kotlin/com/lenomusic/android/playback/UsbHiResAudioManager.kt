@@ -28,11 +28,11 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class AudioOutputMode(val label: String) {
-    USB_EXCLUSIVE_DIRECT("USB 独占 · Bit-Perfect 原码直出（DSP 物理旁路）"),
-    USB_EXCLUSIVE_DSP("USB 独占 · 64-bit DSP（PEQ / 卷积）· 零安卓 SRC"),
+    USB_EXCLUSIVE_DIRECT("USB 独占 · DSP 旁路"),
+    USB_EXCLUSIVE_DSP("USB 独占 · 64-bit DSP（PEQ / 卷积）"),
     BIT_PERFECT_USB("USB Bit-Perfect 独占直通"),
     HIRES_MATCHED_USB("USB 高精直通（原生采样率匹配）"),
-    HIRES_FLOAT_PIPELINE("高精浮点直出（零重采样管线）"),
+    HIRES_FLOAT_PIPELINE("Android 音频 · 浮点处理"),
     SYSTEM_MIXER("系统默认混音")
 }
 
@@ -157,6 +157,26 @@ class UsbHiResAudioManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val exclusiveController: UsbExclusiveDacController = UsbExclusiveDacController(context)
+    private val handoff = CallHandoff(
+        if (exclusiveController.callActive) AudioManager.MODE_IN_CALL else AudioManager.MODE_NORMAL,
+        { mainHandler.postDelayed(it, 1200L) }, { mainHandler.removeCallbacks(it) },
+        { audioManager.mode }, ::changeCallRoute
+    )
+    private val callMonitor = CallModeMonitor(audioManager, mainHandler, handoff)
+    internal var onUsbCallStarted: (() -> Unit)? = null
+    internal val usbCallActive: Boolean get() = handoff.active &&
+        (exclusiveController.state.value.phase != UsbExclusivePhase.NO_DEVICE || activeUsbDevice != null)
+
+    private fun changeCallRoute(active: Boolean) {
+        if (active) {
+            pendingRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+            if (usbCallActive) onUsbCallStarted?.invoke()
+            clearBitPerfectOnCurrentDevice()
+            onPreferredDeviceChanged?.invoke(null)
+        }
+        exclusiveController.setCallActive(active)
+        refreshUsbDeviceAndNegotiate(allowVolumeRestore = false)
+    }
 
     private val mediaAudioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -217,6 +237,7 @@ class UsbHiResAudioManager(private val context: Context) {
     }
 
     init {
+        callMonitor.start()
         currentVolumePct = readCurrentSystemVolumePercent()
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
         ContextCompat.registerReceiver(
@@ -391,11 +412,22 @@ class UsbHiResAudioManager(private val context: Context) {
         if (prevUsb != null && (usb == null || usb.id != prevUsb.id)) {
             clearPreferredMixerOn(prevUsb)
         }
+        callMonitor.usbPresent(isUsbConnected)
+        if (handoff.active) {
+            usb?.let { clearPreferredMixerOn(it) }
+            _snapshot.update { it.copy(
+                usbConnected = isUsbConnected, usbExclusiveReady = false, usbExclusiveStreaming = false,
+                activeRouteKey = routeKey, activeRouteLabel = routeLabel,
+                outputMode = AudioOutputMode.SYSTEM_MIXER,
+                diagnosticMessage = "通话期间由系统管理音频，USB 独占已暂停"
+            ) }
+            return
+        }
         if (allowVolumeRestore && routeKey != prevRouteKey) {
             scheduleVolumeRestoreIfNeeded(routeKey, routeLabel, isUsbConnected)
         }
 
-        val preferredTarget = if (bypassEnabled && !exc.isClaimed) usb else null
+        val preferredTarget = if (bypassEnabled && !exc.isClaimed && !exclusiveController.systemProfile) usb else null
         runOnMain { onPreferredDeviceChanged?.invoke(preferredTarget) }
 
         val curVol = if (exc.isClaimed) currentVolumePct else readCurrentSystemVolumePercent()
@@ -403,7 +435,7 @@ class UsbHiResAudioManager(private val context: Context) {
         // 1. Exclusive USB DAC claimed & active (Scheme B: C++ USBFS Isochronous + 64-bit DSP)
         if (bypassEnabled && exc.isClaimed) {
             val isStreaming = exc.phase == UsbExclusivePhase.STREAMING
-            val negRate = if (exc.activeSampleRateHz > 0) exc.activeSampleRateHz else lastSourceRate
+            val negRate = exc.activeSampleRateHz
             val negEnc = if (exc.activeBitDepth > 0 && exc.activeSubslotBytes > 0) {
                 "${exc.activeBitDepth}-bit PCM (${exc.activeSubslotBytes * 8}-bit USB 槽位)"
             } else {
@@ -424,7 +456,7 @@ class UsbHiResAudioManager(private val context: Context) {
                 usbConnected = true,
                 usbDeviceName = exc.deviceName,
                 usbSupportedSampleRates = exc.supportedSampleRates,
-                halExposesBitPerfect = true,
+                halExposesBitPerfect = usb != null && checkHalBitPerfectSupport(usb),
                 usbExclusiveReady = true,
                 usbExclusiveStreaming = isStreaming,
                 usbNeedsPermission = false,
@@ -478,10 +510,10 @@ class UsbHiResAudioManager(private val context: Context) {
                 sourceSampleRateHz = lastSourceRate,
                 sourceBitDepth = lastSourceBits,
                 sourceChannelCount = lastSourceChannels,
-                negotiatedSampleRateHz = lastSourceRate,
-                negotiatedEncodingLabel = "32-bit Float（待授权独占）",
-                outputMode = AudioOutputMode.HIRES_MATCHED_USB,
-                diagnosticMessage = "已发现 $devName！点下方「申请 USB 独占权限」即可绕过 HyperOS SRC 直通双 CS43131"
+                negotiatedSampleRateHz = 0,
+                negotiatedEncodingLabel = "待授权独占",
+                outputMode = AudioOutputMode.SYSTEM_MIXER,
+                diagnosticMessage = "已发现 $devName。授权后可检测设备接口并尝试独占输出。"
             )
             return
         }
@@ -504,7 +536,7 @@ class UsbHiResAudioManager(private val context: Context) {
                 negotiatedEncodingLabel = "32-bit Float",
                 outputMode = if (bypassEnabled) AudioOutputMode.HIRES_FLOAT_PIPELINE else AudioOutputMode.SYSTEM_MIXER,
                 diagnosticMessage = if (bypassEnabled) {
-                    "已开启 USB 独占直通，插入艾巴索马卡龙等 USB 小尾巴后授权即可 100% 绕过 SRC"
+                    "USB 独占已开启。连接并授权后，播放时会按设备能力协商输出格式。"
                 } else {
                     "USB 独占直通已关闭，当前使用 Android 系统标准音频通路"
                 }
@@ -517,10 +549,10 @@ class UsbHiResAudioManager(private val context: Context) {
         val supportedRates = usb?.sampleRates?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
 
         // 4. Bypass disabled -> system mixer
-        if (!bypassEnabled) {
+        if (!bypassEnabled || exclusiveController.systemProfile) {
             usb?.let { clearPreferredMixerOn(it) }
             _snapshot.value = AudioPathSnapshot(
-                bypassEnabled = false,
+                bypassEnabled = bypassEnabled,
                 fixedDigitalVolume = fixedDigitalVolume,
                 rememberDeviceVolume = rememberDeviceVolume,
                 activeRouteKey = routeKey,
@@ -534,10 +566,10 @@ class UsbHiResAudioManager(private val context: Context) {
                 sourceSampleRateHz = lastSourceRate,
                 sourceBitDepth = lastSourceBits,
                 sourceChannelCount = lastSourceChannels,
-                negotiatedSampleRateHz = 48000,
+                negotiatedSampleRateHz = 0,
                 negotiatedEncodingLabel = "系统默认混音",
                 outputMode = AudioOutputMode.SYSTEM_MIXER,
-                diagnosticMessage = "已连接 $devName（当前走 Android 系统混音，开启「USB 独占直通」即可对比绕过 SRC 听感）"
+                diagnosticMessage = "已连接 $devName，由 Android 管理 USB 音频"
             )
             return
         }
@@ -564,13 +596,13 @@ class UsbHiResAudioManager(private val context: Context) {
             sourceSampleRateHz = lastSourceRate,
             sourceBitDepth = lastSourceBits,
             sourceChannelCount = lastSourceChannels,
-            negotiatedSampleRateHz = lastSourceRate,
-            negotiatedEncodingLabel = "32-bit Float",
+            negotiatedSampleRateHz = 0,
+            negotiatedEncodingLabel = "系统协商",
             outputMode = AudioOutputMode.HIRES_FLOAT_PIPELINE,
             diagnosticMessage = if (exc.phase == UsbExclusivePhase.ERROR) {
                 exc.statusDetail
             } else {
-                "当前处于高精浮点回退模式；点击「申请 USB 独占权限」可直接使用自研 UAC 2.0 独占驱动"
+                "当前由 Android 管理输出。点刷新可重新检测 USB 设备。"
             }
         )
     }
@@ -605,8 +637,8 @@ class UsbHiResAudioManager(private val context: Context) {
         } else false
 
         val isBitPerfectActive = applied && chosen?.isBitPerfect == true
-        val negRate = chosenAttr?.format?.sampleRate ?: lastSourceRate
-        val negEnc = chosenAttr?.format?.encoding?.let { encodingLabel(it) } ?: "32-bit Float"
+        val negRate = if (applied) chosenAttr?.format?.sampleRate ?: 0 else 0
+        val negEnc = chosenAttr?.takeIf { applied }?.format?.encoding?.let { encodingLabel(it) } ?: "系统协商"
         val mode = when {
             isBitPerfectActive -> AudioOutputMode.BIT_PERFECT_USB
             applied && chosenAttr != null -> AudioOutputMode.HIRES_MATCHED_USB
@@ -615,7 +647,7 @@ class UsbHiResAudioManager(private val context: Context) {
         val diag = when {
             exc.phase == UsbExclusivePhase.ERROR -> exc.statusDetail
             isBitPerfectActive -> "已锁定系统 Bit-Perfect 混音器：${AudioPathSnapshot.formatKhz(negRate)} / $negEnc"
-            else -> "当前处于回退模式；点击「申请 USB 独占权限」可直接使用自研 UAC 2.0 独占驱动绕过 HyperOS SRC"
+            else -> "当前使用系统音频路径，可点刷新重新检测 USB 设备。"
         }
 
         val mergedRates = (supportedRates + attrs.map { it.format.sampleRate }.filter { it > 0 }).distinct().sorted()
@@ -671,6 +703,7 @@ class UsbHiResAudioManager(private val context: Context) {
     }
 
     fun release() {
+        callMonitor.close()
         pendingRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
         scope.cancel()
         exclusiveController.release()

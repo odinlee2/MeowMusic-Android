@@ -283,6 +283,7 @@ private fun SectionHeader(title: String, loading: Boolean = false) {
 
 @Composable
 private fun RadioHero(summary: String, loading: Boolean, hasQueue: Boolean, onPlay: () -> Unit, onRefresh: () -> Unit) {
+    if (LenoTheme.colors.isTape) return TapeRadio(summary, loading, hasQueue, onPlay, onRefresh)
     if (LenoTheme.colors.isJade) return JadeRadio(summary, loading, hasQueue, onPlay, onRefresh)
     if (LenoTheme.colors.isClassic) {
         ClassicRadio(summary, loading, hasQueue, onPlay, onRefresh)

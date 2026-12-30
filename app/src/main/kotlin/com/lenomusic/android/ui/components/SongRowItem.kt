@@ -61,7 +61,8 @@ fun SongRowItem(
     onLongClick: (() -> Unit)? = null,
     onDownloadClick: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    titlePrefix: String = ""
 ) {
     val colors = LenoTheme.colors
     val rowModifier = modifier
@@ -130,7 +131,7 @@ fun SongRowItem(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.name.ifBlank { "未知歌曲" },
+                text = (if (titlePrefix.isBlank()) "" else "$titlePrefix  ") + track.name.ifBlank { "未知歌曲" },
                 style = MaterialTheme.typography.titleMedium,
                 color = if (isPlayingCurrent) colors.accentText else colors.textPrimary,
                 maxLines = 2,

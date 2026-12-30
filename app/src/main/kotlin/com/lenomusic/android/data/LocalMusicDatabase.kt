@@ -322,10 +322,13 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
         return out
     }
 
-    private fun loadHistory(): List<DownloadHistoryEntry> {
+    internal fun libraryHistory(): List<DownloadHistoryEntry> = loadHistory(fullLibrary = true)
+
+    private fun loadHistory(fullLibrary: Boolean = false): List<DownloadHistoryEntry> {
         val out = mutableListOf<DownloadHistoryEntry>()
         readableDatabase.rawQuery(
-            "SELECT * FROM download_history ORDER BY timestamp_ms DESC LIMIT 200",
+            "SELECT * FROM download_history ORDER BY timestamp_ms DESC" +
+                if (fullLibrary) "" else " LIMIT 200",
             null
         ).use { c ->
             while (c.moveToNext()) {

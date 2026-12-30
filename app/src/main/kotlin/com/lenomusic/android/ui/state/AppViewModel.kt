@@ -172,6 +172,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, DspStoreSnapshot())
 
     val playbackState: StateFlow<PlaybackUiState> = playback.state
+    val dacInfo = app.usbHiResAudioManager.exclusiveController.info
+    fun setUsbProfile(model: String, profile: com.lenomusic.android.playback.UsbProfile) {
+        app.usbHiResAudioManager.exclusiveController.setProfile(model, profile)
+        app.usbHiResAudioManager.refreshUsbDeviceAndNegotiate()
+    }
+
     val audioPath: StateFlow<AudioPathSnapshot> = app.usbHiResAudioManager.snapshot
     val storageStatus: StateFlow<StorageStatus> = repository.storageStatusFlow
     val localTracks: StateFlow<List<SongTrack>> = repository.localTracksFlow
@@ -593,6 +599,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _libraryBackStack.value = stack.dropLast(1)
         return true
     }
+
+    fun resolveOpenAlbum(tracks: List<SongTrack>) = repository.resolveOpenAlbum(tracks)
 
     fun jumpToAlbumOf(track: SongTrack) {
         val albKey = TrackClassifier.normalizeAlbumKeyTitle(track.album)
@@ -1246,6 +1254,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun setJadeMist(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.updateJadeMist(enabled) }
+    }
+
+    fun setJadeRipples(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.updateJadeRipples(enabled) }
+    }
+
     fun setStyle(style: AppStyle) {
         viewModelScope.launch { settingsRepo.updateStyle(style) }
     }
@@ -1363,7 +1379,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshUsbAudioStatus() {
-        app.usbHiResAudioManager.exclusiveController.refreshDeviceState(false)
+        app.usbHiResAudioManager.exclusiveController.retry()
         app.usbHiResAudioManager.refreshUsbDeviceAndNegotiate()
         val snap = app.usbHiResAudioManager.snapshot.value
         _snackbarMessages.tryEmit(
