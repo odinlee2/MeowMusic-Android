@@ -81,7 +81,7 @@ fun PlaylistImportScreen(
             .navigationBarsPadding()
     ) {
         // Top App Bar
-        if (colors.isClassic) {
+        if (colors.usesBar) {
             ClassicBar("导入歌单", onBack, trailing = {
                 if (state.rows.isNotEmpty()) ClassicKey(
                     if (checkedCount < matchedCount) "全选" else "全不选",

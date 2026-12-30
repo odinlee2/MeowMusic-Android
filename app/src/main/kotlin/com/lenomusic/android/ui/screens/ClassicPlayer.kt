@@ -35,8 +35,7 @@ import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
 import com.lenomusic.android.playback.AudioPathSnapshot
 import com.lenomusic.android.playback.PlaybackUiState
-import com.lenomusic.android.ui.theme.LenoTheme
-import com.lenomusic.android.ui.theme.letterpress
+import com.lenomusic.android.ui.theme.*
 import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.LoopMode
 import com.lenomusic.engine.model.LyricMode
@@ -89,8 +88,10 @@ internal fun DeckPlayer(
 ) {
     val track = playback.currentTrack ?: return
     val classic = LenoTheme.colors.isClassic
+    val jade = LenoTheme.colors.isJade
+    val headerText = if (jade) MaterialTheme.typography.bodyLarge else engraved
     val inset = if (dismiss != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier
-    BoxWithConstraints(modifier.fillMaxSize().background(Color(0xFF101115)).then(inset)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(if (jade) paper else Color(0xFF101115)).then(inset)) {
         val wide = maxWidth > maxHeight && maxWidth >= 470.dp
         val compact = maxHeight < 560.dp
         val headerHeight = if (compact) 54.dp else 68.dp
@@ -100,12 +101,21 @@ internal fun DeckPlayer(
             Transport(playback, audio, compact, classic, play, next, previous, seek, loop, queue, volume)
         }
         val face: @Composable (Modifier) -> Unit = { area ->
-            Box(area.background(Brush.verticalGradient(listOf(Color(0xFF16191E), Color.Black, Color(0xFF090B0E)))),
+            Box(area.then(if (jade) Modifier else Modifier.background(Brush.verticalGradient(listOf(Color(0xFF16191E), Color.Black, Color(0xFF090B0E))))),
                 contentAlignment = Alignment.Center) {
+                if (jade) {
+                    Landscape(Modifier.matchParentSize(), portrait = true)
+                    CatSeal(Modifier.align(Alignment.BottomEnd).padding(14.dp).size(23.dp))
+                }
                 Crossfade(targetState = lyrics, animationSpec = tween(260), label = "cover and lyrics") { show ->
                     if (show) {
                         SynchronizedLyricStage(playback.lyricDocument.lines, playback.positionMs, lyricMode,
-                            playback.lyricLoading, seek, Modifier.fillMaxSize().padding(horizontal = 24.dp))
+                            playback.lyricLoading, seek, Modifier.fillMaxSize()
+                                .then(if (jade) Modifier.background(Brush.verticalGradient(
+                                    0f to paper, 0.55f to paper.copy(alpha = 0.93f),
+                                    0.78f to paper.copy(alpha = 0.84f), 1f to Color.Transparent
+                                )).padding(bottom = 48.dp) else Modifier)
+                                .padding(horizontal = 24.dp))
                     } else Jacket(track, previous, next, switchFace)
                 }
                 if (playback.errorMessage.isNotBlank()) {
@@ -116,20 +126,21 @@ internal fun DeckPlayer(
         }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(headerHeight)
-                .then(if (classic) Modifier.background(graphite) else Modifier)
+                .then(if (jade) Modifier.silk(true) else if (classic) Modifier.background(graphite) else Modifier)
                 .drawBehind {
+                    if (jade) return@drawBehind
                     drawRect(Color(0x60FFFFFF), size = Size(size.width, 1f))
                     drawRect(Color.Black, Offset(0f, size.height - 2f), Size(size.width, 2f))
                 }.padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (dismiss != null) GlassKey(Icons.Rounded.KeyboardArrowDown, "收起播放页", dismiss)
                 else Spacer(Modifier.width(48.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(track.artist, style = engraved, color = Color(0xFFDFE3E9), maxLines = 1,
+                    Text(track.artist, style = headerText, color = if (jade) pine else Color(0xFFDFE3E9), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, fontSize = 13.sp, lineHeight = 16.sp)
-                    Text(track.name, style = engraved, color = Color.White, maxLines = 1,
+                    Text(track.name, style = headerText, color = if (jade) pine else Color.White, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
-                    if (!compact) Text(track.album.ifBlank { track.ext.uppercase() }, style = engraved,
-                        color = Color(0xFFCED4DD), fontSize = 12.sp, lineHeight = 15.sp,
+                    if (!compact) Text(track.album.ifBlank { track.ext.uppercase() }, style = headerText,
+                        color = if (jade) pine else Color(0xFFCED4DD), fontSize = 12.sp, lineHeight = 15.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 GlassKey(Icons.Rounded.MoreHoriz, "歌曲详情", inspect)
@@ -139,7 +150,7 @@ internal fun DeckPlayer(
                     face(Modifier.weight(0.46f).fillMaxHeight())
                     Column(Modifier.weight(0.54f).fillMaxHeight().verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(track.album.ifBlank { track.artist }, style = engraved, color = Color.White,
+                        Text(track.album.ifBlank { track.artist }, style = headerText, color = if (jade) pine else Color.White,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         controls()
@@ -155,6 +166,7 @@ internal fun DeckPlayer(
 
 @Composable
 private fun GlassKey(icon: ImageVector, label: String, click: () -> Unit) {
+    if (LenoTheme.colors.isJade) return JadeKey(label, click, icon)
     val shape = RoundedCornerShape(7.dp)
     Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
         Box(Modifier.size(42.dp, 32.dp).shadow(2.dp, shape).background(graphite, shape)
@@ -181,6 +193,18 @@ private fun Jacket(track: SongTrack, previous: () -> Unit, next: () -> Unit, lyr
                 }
             ) { change, x -> change.consume(); distance += x }
         }.clickable(onClickLabel = "查看歌词", onClick = lyrics), contentAlignment = Alignment.Center) {
+        if (LenoTheme.colors.isJade) {
+            val width = minOf(maxWidth * 0.80f, maxHeight * 0.70f)
+            Crossfade(track.coverUrl, animationSpec = tween(300), label = "silk album") { url ->
+                Box(Modifier.offset(y = -maxHeight * 0.072f).size(width).mount(6.dp),
+                    contentAlignment = Alignment.Center) {
+                    RecordPlaceholder(track)
+                    if (url.isNotBlank()) AsyncImage(url, "${track.album} 专辑封面",
+                        Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                }
+            }
+            return@BoxWithConstraints
+        }
         val side = minOf(maxWidth - 16.dp, maxHeight - 14.dp).coerceAtLeast(1.dp)
         val space = (maxHeight - side).coerceAtLeast(0.dp)
         val lift = minOf(space * 0.23f, side * 0.08f)
@@ -233,30 +257,33 @@ private fun DeckActions(
     track: SongTrack, audio: AudioPathSnapshot, favorite: Boolean, lyrics: Boolean, mode: LyricMode,
     wall: (() -> Unit)?, switchFace: () -> Unit, cycleLyrics: () -> Unit, like: () -> Unit, save: () -> Unit, signal: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().background(Color(0xFF16191E)).padding(horizontal = 6.dp),
+    val jade = LenoTheme.colors.isJade
+    val action = if (jade) pine else Color.White
+    val accent = if (jade) cinnabar else ice
+    Row(Modifier.fillMaxWidth().background(if (jade) paper else Color(0xFF16191E)).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = like) {
             Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                if (favorite) "取消收藏" else "收藏", tint = if (favorite) Color(0xFFFF5961) else Color.White)
+                if (favorite) "取消收藏" else "收藏", tint = if (favorite) (if (jade) cinnabar else Color(0xFFFF5961)) else action)
         }
         if (lyrics) TextButton(onClick = cycleLyrics, modifier = Modifier.weight(1f)) {
-            Text(mode.label, color = ice)
+            Text(mode.label, color = if (jade) pine else ice)
         } else Row(
             Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "信号链路", onClick = signal),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
         ) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(if (audio.usbConnected) Color(0xFF77FAAC) else ice))
+            Box(Modifier.size(7.dp).clip(CircleShape).background(if (audio.usbConnected) (if (jade) pine else Color(0xFF77FAAC)) else accent))
             Spacer(Modifier.width(6.dp))
             val label = if (audio.sourceSampleRateHz > 0) audio.sourceSpecLabel
                 else listOf(track.ext.uppercase(), track.sizeText).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "音频链路" }
-            Text(label, color = Color(0xFFE2E7EF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = if (jade) pine else Color(0xFFE2E7EF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (track.localPath.isBlank()) IconButton(onClick = save) { Icon(Icons.Rounded.Download, "下载", tint = Color.White) }
+        if (track.localPath.isBlank()) IconButton(onClick = save) { Icon(Icons.Rounded.Download, "下载", tint = action) }
         IconButton(onClick = switchFace) {
             Icon(if (lyrics) Icons.Rounded.Album else Icons.Rounded.Lyrics,
-                if (lyrics) "返回封面" else "同步歌词", tint = if (lyrics) ice else Color.White)
+                if (lyrics) "返回封面" else "同步歌词", tint = if (lyrics) accent else action)
         }
-        if (wall != null) IconButton(onClick = wall) { Icon(Icons.Rounded.ViewCarousel, "专辑封面墙", tint = Color.White) }
+        if (wall != null) IconButton(onClick = wall) { Icon(Icons.Rounded.ViewCarousel, "专辑封面墙", tint = action) }
     }
 }
 
@@ -266,12 +293,13 @@ private fun Transport(
     play: () -> Unit, next: () -> Unit, previous: () -> Unit, seek: (Long) -> Unit,
     loop: () -> Unit, queue: () -> Unit, volume: (Int) -> Unit
 ) {
-    val metal = if (classic) Modifier.brushedSteel() else Modifier.background(Color(0xFF232328))
-    val tint = if (classic) ink else Color.White
+    val jade = LenoTheme.colors.isJade
+    val metal = if (jade) Modifier.silk(true) else if (classic) Modifier.brushedSteel() else Modifier.background(Color(0xFF232328))
+    val tint = if (jade) pine else if (classic) ink else Color.White
     var dragging by remember(playback.currentIndex, playback.currentTrack) { mutableStateOf<Float?>(null) }
     val pos = dragging?.let { (it * playback.durationMs).toLong() } ?: playback.positionMs
     val digits = TextStyle(color = tint, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-        fontFamily = FontFamily.Monospace).letterpress(classic)
+        fontFamily = if (jade) FontFamily.Serif else FontFamily.Monospace).letterpress(classic)
     Column(Modifier.fillMaxWidth().then(metal).padding(horizontal = if (compact) 7.dp else 14.dp)
         .padding(vertical = if (compact) 1.dp else 7.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -294,12 +322,12 @@ private fun Transport(
                         else -> Icons.Rounded.Repeat
                     }, playback.loopMode.label,
                         tint = if (playback.loopMode == LoopMode.OFF) tint.copy(alpha = 0.55f)
-                            else if (classic) Color(0xFF12568D) else ice)
+                            else if (jade) pine else if (classic) Color(0xFF12568D) else ice)
                 }
                 val side = if (small) 48.dp else 59.dp
                 Dial(side, Icons.Rounded.SkipPrevious, "上一首", previous)
                 Dial(if (small) 60.dp else 78.dp, if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    if (playback.isPlaying) "暂停" else "播放", play, playback.isBuffering)
+                    if (playback.isPlaying) "暂停" else "播放", play, playback.isBuffering, main = true)
                 Dial(side, Icons.Rounded.SkipNext, "下一首", next)
                 IconButton(onClick = queue) {
                     Icon(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", tint = tint)
@@ -318,10 +346,20 @@ private fun Transport(
 }
 
 @Composable
-private fun Dial(size: Dp, icon: ImageVector, label: String, click: () -> Unit, loading: Boolean = false) {
+private fun Dial(size: Dp, icon: ImageVector, label: String, click: () -> Unit, loading: Boolean = false, main: Boolean = false) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.94f else 1f, tween(80), label = "depress")
+    if (LenoTheme.colors.isJade) {
+        val tint = if (main) paper else pine
+        Box(Modifier.size(size).clickable(source, indication = null, role = Role.Button, onClick = click)
+            .padding(2.dp).scale(scale).jadeStone(pale = !main), contentAlignment = Alignment.Center) {
+            if (loading) CircularProgressIndicator(Modifier.size(23.dp).semantics { contentDescription = label },
+                color = tint, strokeWidth = 2.dp)
+            else Icon(icon, label, Modifier.size(size * 0.54f), tint = tint)
+        }
+        return
+    }
     Box(Modifier.size(size).background(Brush.verticalGradient(listOf(Color(0xFF555B63), Color.White)), CircleShape)
         .clip(CircleShape).clickable(source, indication = null, role = Role.Button, onClick = click)
         .padding(2.dp).scale(scale).shadow(if (pressed) 0.dp else 3.dp, CircleShape)
@@ -340,17 +378,19 @@ private fun Dial(size: Dp, icon: ImageVector, label: String, click: () -> Unit, 
 @Composable
 private fun DeckSlider(modifier: Modifier, label: String, value: Float, buffer: Float,
                        update: (Float) -> Unit, finish: () -> Unit) {
+    val jade = LenoTheme.colors.isJade
     Slider(value.coerceIn(0f, 1f), update, modifier.semantics { contentDescription = label },
         onValueChangeFinished = finish, thumb = {
-            Box(Modifier.size(20.dp).shadow(3.dp, CircleShape).background(rim, CircleShape)
+            if (jade) Box(Modifier.size(21.dp).jadeStone(pale = true))
+            else Box(Modifier.size(20.dp).shadow(3.dp, CircleShape).background(rim, CircleShape)
                 .border(1.dp, Color(0xFF51565B), CircleShape).padding(2.dp).background(pearl, CircleShape))
         }, track = {
             Box(Modifier.fillMaxWidth().height(9.dp).background(
-                Brush.verticalGradient(listOf(Color(0xFF373E44), Color.White)), CircleShape
-            ).padding(1.dp).clip(CircleShape).background(Color(0xFF323942))) {
-                Box(Modifier.fillMaxWidth(buffer.coerceIn(0f, 1f)).fillMaxHeight().background(Color(0xFF747B83)))
+                Brush.verticalGradient(listOf(if (jade) gold else Color(0xFF373E44), Color.White)), CircleShape
+            ).padding(1.dp).clip(CircleShape).background(if (jade) Color(0xFFE2D5BA) else Color(0xFF323942))) {
+                Box(Modifier.fillMaxWidth(buffer.coerceIn(0f, 1f)).fillMaxHeight().background(if (jade) Color(0xFFACB89D) else Color(0xFF747B83)))
                 Box(Modifier.fillMaxWidth(value.coerceIn(0f, 1f)).fillMaxHeight().background(
-                    Brush.verticalGradient(listOf(Color(0xFF135895), Color(0xFF35A2FD), Color(0xFF76C2FF)))))
+                    if (jade) jadeFill else Brush.verticalGradient(listOf(Color(0xFF135895), Color(0xFF35A2FD), Color(0xFF76C2FF)))))
             }
         })
 }

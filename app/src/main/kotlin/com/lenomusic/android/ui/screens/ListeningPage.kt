@@ -93,7 +93,7 @@ internal fun LazyListScope.personalListRows(vm: AppViewModel, lists: List<Person
     }
     items(lists, key = { "personal/" + it.id }) { list ->
         val colors = LenoTheme.colors
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).classicGroup(colors.isClassic)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).musicGroup(colors)
             .clip(RoundedCornerShape(11.dp)).background(colors.surfaceCard)
             .clickable { vm.navigateLibrary(LibraryRoute.Personal(list.id)) }.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -111,7 +111,7 @@ internal fun LazyListScope.personalListRows(vm: AppViewModel, lists: List<Person
 @Composable
 private fun Artwork(url: String) {
     val colors = LenoTheme.colors
-    Box(Modifier.size(46.dp).classicCover(colors.isClassic).clip(RoundedCornerShape(5.dp))
+    Box(Modifier.size(46.dp).musicCover(colors).clip(RoundedCornerShape(5.dp))
         .background(colors.chipContainer), contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.MusicNote, null, tint = colors.accentText)
         if (url.isNotBlank()) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

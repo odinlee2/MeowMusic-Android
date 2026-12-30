@@ -309,7 +309,7 @@ private fun LibraryHomeView(
     val colors = LenoTheme.colors
 
     Column(modifier.fillMaxSize().musicCanvas(colors)) {
-        if (colors.isClassic) ClassicBar(
+        if (colors.usesBar) ClassicBar(
             title = "资料库",
             pinned = true,
             leading = { ClassicKey("刷新本地曲库", onRefresh, Icons.Rounded.Refresh) },
@@ -321,7 +321,12 @@ private fun LibraryHomeView(
             contentPadding = bottomContentPadding
         ) {
             item {
-                if (colors.isClassic) Spacer(Modifier.height(12.dp)) else Row(
+                if (colors.isJade) {
+                    Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(94.dp)) {
+                        Landscape(Modifier.matchParentSize())
+                        CatSeal(Modifier.align(Alignment.BottomEnd).padding(10.dp).size(22.dp))
+                    }
+                } else if (colors.isClassic) Spacer(Modifier.height(12.dp)) else Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
@@ -400,7 +405,7 @@ private fun LibraryHomeView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .classicGroup(colors.isClassic),
+                        .musicGroup(colors),
                     shape = RoundedCornerShape(if (colors.isClassic) 11.dp else LenoRadii.card),
                     color = colors.surfaceCard
                 ) {
@@ -409,7 +414,7 @@ private fun LibraryHomeView(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp)
+                                    .height(if (colors.isJade) 48.dp else 54.dp)
                                     .clickable { onNavigate(item.route) }
                                     .padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -502,7 +507,7 @@ private fun LibraryHomeView(
             } else {
                 // Apple Music signature: "最近添加" 2-column visual artwork grid (collections.md > grid for image content)
                 item {
-                    Text(
+                    if (colors.isJade) JadeSection("最近添加") else Text(
                         text = "最近添加",
                         style = MaterialTheme.typography.headlineSmall.letterpress(colors.isClassic),
                         color = colors.textPrimary,
@@ -564,9 +569,10 @@ private fun LibraryHomeView(
                     val classic = colors.isClassic
                     Surface(
                         color = colors.surfaceCard,
-                        modifier = if (classic) Modifier.fillMaxWidth().padding(horizontal = 16.dp).tableBevel()
+                        modifier = if (colors.isJade) Modifier.fillMaxWidth().padding(horizontal = 16.dp).musicGroup(colors)
+                            else if (classic) Modifier.fillMaxWidth().padding(horizontal = 16.dp).tableBevel()
                             else Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(if (classic) 11.dp else 0.dp)
+                        shape = RoundedCornerShape(if (colors.usesBar) 11.dp else 0.dp)
                     ) {
                         Column {
                             localTracks.take(5).forEachIndexed { index, track ->
@@ -605,7 +611,7 @@ internal fun SubPageTopBar(
     onBack: () -> Unit
 ) {
     val colors = LenoTheme.colors
-    if (colors.isClassic) ClassicBar(title, onBack) else Row(
+    if (colors.usesBar) ClassicBar(title, onBack) else Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -794,15 +800,15 @@ private fun AlbumGridCard(
     val colors = LenoTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(if (colors.isClassic) 4.dp else 14.dp))
+            .clip(RoundedCornerShape(if (colors.usesBar) 4.dp else 14.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .classicCover(colors.isClassic)
-                .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else 14.dp))
+                .musicCover(colors)
+                .clip(RoundedCornerShape(if (colors.usesBar) 2.dp else 14.dp))
                 .background(colors.surfaceCard),
             contentAlignment = Alignment.Center
         ) {
@@ -872,7 +878,24 @@ private fun AlbumDetailView(
             return@LazyColumn
         }
         item {
-            Column(
+            if (colors.isJade) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.fillMaxWidth(0.42f).aspectRatio(1f).mount(), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Album, null, tint = paper)
+                        if (album.coverUrl.isNotBlank()) AsyncImage(album.coverUrl, album.title,
+                            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                    Column(Modifier.padding(start = 16.dp)) {
+                        Text(album.title, style = MaterialTheme.typography.headlineSmall, color = pine,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(album.artist, Modifier.clickable { onOpenArtist(album.artist) }.padding(vertical = 12.dp),
+                            color = colors.accentText, style = MaterialTheme.typography.titleMedium)
+                        Text("${album.tracks.size} 首 · ${FormatUtils.formatSize(album.totalSizeBytes)}",
+                            style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                        if (album.hasLossless) MetaBadge(text = "无损", highlighted = true)
+                    }
+                }
+            } else Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

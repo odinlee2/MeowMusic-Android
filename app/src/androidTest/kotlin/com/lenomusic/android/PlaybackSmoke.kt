@@ -1,5 +1,6 @@
 package com.lenomusic.android
 
+import com.lenomusic.android.data.AppStyle
 import android.app.Activity
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.lenomusic.android.data.ListeningStore
@@ -40,12 +41,14 @@ import java.util.concurrent.TimeUnit
 
 /** Run with adb shell am instrument -w com.lenomusic.android.test/com.lenomusic.android.PlaybackSmoke */
 class PlaybackSmoke : Instrumentation() {
+    private var jade = false
     private var preview = false
     private var library = false
     private var deck = false
     private var mediaPages = false
 
     override fun onCreate(arguments: Bundle?) {
+        jade = arguments?.getString("preview") == "jade"
         mediaPages = arguments?.getString("preview") == "pages"
         deck = arguments?.getString("preview") == "deck"
         library = arguments?.getString("preview") == "library"
@@ -58,6 +61,11 @@ class PlaybackSmoke : Instrumentation() {
         waitForIdleSync()
         val app = targetContext.applicationContext as LenoMusicApp
         runBlocking { app.playbackReady.await() }
+        if (jade) {
+            previewJade(app)
+            finish(Activity.RESULT_OK, Bundle())
+            return
+        }
         if (mediaPages) {
             previewMediaPages(app)
             finish(Activity.RESULT_OK, Bundle())
@@ -138,7 +146,7 @@ class PlaybackSmoke : Instrumentation() {
             await("edited while paused") { observer.mediaItemCount == 2 && !controller.state.value.isPlaying }
             fun widgetButton(id: Int) {
                 runOnMainSync {
-                    val widget = PlayerWidget.render(app, controller.state.value, true)
+                    val widget = PlayerWidget.render(app, controller.state.value, AppStyle.JADE)
                     val view = widget.apply(app, android.widget.FrameLayout(app))
                     check(view.findViewById<android.view.View>(id).performClick())
                 }
@@ -245,6 +253,82 @@ class PlaybackSmoke : Instrumentation() {
         return lastActivity ?: first
     }
 
+    // A transient Compose root lets us inspect the skin without changing the user's saved theme.
+    private fun previewJade(app: LenoMusicApp) {
+        val activity = portraitActivity(app)
+        val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }.copy(style = AppStyle.JADE)
+        val tracks = runBlocking { kotlinx.coroutines.withTimeout(7000) { app.repository.localTracksFlow.first { it.isNotEmpty() } } }
+        val album = com.lenomusic.engine.model.TrackClassifier.groupByAlbum(tracks.filter { it.playlistName.isBlank() })
+            .firstOrNull { it.tracks.size >= 3 && it.coverUrl.isNotEmpty() }
+        val sample = album?.tracks ?: tracks
+        val order = PlaybackQueue(sample, minOf(2, sample.lastIndex))
+        val previewStyle = androidx.compose.runtime.mutableStateOf(AppStyle.JADE)
+        lateinit var vm: AppViewModel
+        fun show(host: MainActivity) {
+            vm = ViewModelProvider(host)[AppViewModel::class.java]
+            host.setContent {
+                val style = previewStyle.value
+                LenoMusicTheme(style = style) { LenoMusicRoot(vm, cfg.copy(style = style)) }
+            }
+        }
+        fun page(name: String, action: () -> Unit) {
+            runOnMainSync { action() }
+            Thread.sleep(1450)
+            sendStatus(1, Bundle().apply { putString("jadePage", name) })
+            Thread.sleep(1350)
+        }
+        page("library") {
+            app.playbackController.onCheckpoint = null
+            app.playbackController.restore(com.lenomusic.android.data.ResumePoint(order, sample[order.current].durationSec * 370L))
+            show(activity)
+            vm.closeNowPlaying()
+            vm.selectTab(com.lenomusic.android.ui.state.RootTab.LIBRARY)
+        }
+        if (album != null) page("album") { vm.navigateLibrary(com.lenomusic.android.ui.state.LibraryRoute.AlbumDetail(album.key)) }
+        page("modern") { previewStyle.value = AppStyle.MODERN; vm.openSettings() }
+        page("classic") { previewStyle.value = AppStyle.CLASSIC }
+        page("settings") { previewStyle.value = AppStyle.JADE }
+        page("discover") { vm.closeSettings(); vm.selectTab(com.lenomusic.android.ui.state.RootTab.DISCOVER) }
+        page("search") { vm.selectTab(com.lenomusic.android.ui.state.RootTab.SEARCH) }
+        page("downloads") { vm.selectTab(com.lenomusic.android.ui.state.RootTab.DOWNLOADS) }
+        page("deck") { vm.openNowPlaying() }
+        page("queue") {
+            val current = app.playbackController.state.value
+            activity.setContent {
+                LenoMusicTheme(style = cfg.style) {
+                    androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                        LenoMusicRoot(vm, cfg)
+                        PlaybackQueueSheet(current.order, current.isPlaying, {}, {}, {}, { _, _ -> }, {}, {})
+                    }
+                }
+            }
+        }
+        val lines = listOf("山窗半掩着清晨", "檐下听见第一声", "一只白鹭穿过薄雾", "青山把雨写成了信",
+            "小舟沿着旧时的岸", "捎来一江新绿", "落在我掌心").mapIndexed { i, text ->
+            com.lenomusic.engine.model.LyricLine(i * 3000L, text, words = text.mapIndexed { j, ch ->
+                com.lenomusic.engine.model.LyricWord(i * 3000L + j * 250L, 250, ch.toString())
+            })
+        }
+        val audio = app.usbHiResAudioManager.snapshot.value
+        page("lyrics") {
+            activity.setContent {
+                LenoMusicTheme(style = cfg.style) {
+                    val state = com.lenomusic.android.playback.PlaybackUiState(
+                        order = PlaybackQueue(listOf(SongTrack("test", "青山听雨", "喵喵音乐", album = "歌词预览")), 0),
+                        durationMs = 180000, positionMs = 10200,
+                        lyricDocument = com.lenomusic.engine.model.LyricDocument(lines))
+                    com.lenomusic.android.ui.screens.DeckPlayer(
+                        state, audio, LyricMode.ORIG, true, {}, {},
+                        {}, {}, {}, {}, {}, true, {}, {}, {}, {}, {}, {}, {}, {}, Modifier)
+                }
+            }
+        }
+        runOnMainSync { activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        Thread.sleep(1300)
+        page("wall") { show(lastActivity ?: activity); vm.openNowPlaying() }
+        runOnMainSync { lastActivity?.finish() }
+    }
+
     private fun previewMediaPages(app: LenoMusicApp) {
         val activity = portraitActivity(app)
         runOnMainSync {
@@ -259,15 +343,16 @@ class PlaybackSmoke : Instrumentation() {
                 com.lenomusic.engine.model.LyricWord(i * 3000L + j * 250L, 250, ch.toString())
             })
         }
+        val audio = app.usbHiResAudioManager.snapshot.value
         val sample = app.repository.localTracksFlow.value.take(5)
         runOnMainSync {
             activity.setContent {
-                LenoMusicTheme(classic = true) {
+                LenoMusicTheme(style = AppStyle.CLASSIC) {
                     val state = com.lenomusic.android.playback.PlaybackUiState(
                         order = PlaybackQueue(sample, 0), durationMs = 180000, positionMs = 10200,
                         lyricDocument = com.lenomusic.engine.model.LyricDocument(lines))
                     com.lenomusic.android.ui.screens.DeckPlayer(
-                        state, app.usbHiResAudioManager.snapshot.value, LyricMode.ORIG, true, {}, {},
+                        state, audio, LyricMode.ORIG, true, {}, {},
                         {}, {}, {}, {}, {}, true, {}, {}, {}, {}, {}, {}, {}, {}, Modifier)
                 }
             }
@@ -303,9 +388,9 @@ class PlaybackSmoke : Instrumentation() {
         runOnMainSync {
             val vm = ViewModelProvider(activity)[AppViewModel::class.java]
             activity.setContent {
-                LenoMusicTheme(classic = true) {
+                LenoMusicTheme(style = AppStyle.CLASSIC) {
                     val scroll = rememberLazyListState()
-                    LenoMusicRoot(vm, cfg.copy(classicStyle = true), libraryScroll = scroll)
+                    LenoMusicRoot(vm, cfg.copy(style = AppStyle.CLASSIC), libraryScroll = scroll)
                     androidx.compose.runtime.LaunchedEffect(scroll) {
                         kotlinx.coroutines.delay(400)
                         scroll.animateScrollToItem(6)
@@ -325,10 +410,10 @@ class PlaybackSmoke : Instrumentation() {
         val tracks = listOf("山间的风", "北方来信", "小夜曲", "星河漫游 · 现场录音特别版", "归途").map {
             SongTrack(it, it, "播放器测试")
         }
-        for (classic in listOf(true, false)) {
+        for (style in AppStyle.entries) {
             runOnMainSync {
                 activity.setContent {
-                    LenoMusicTheme(classic = classic) {
+                    LenoMusicTheme(style = style) {
                         androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
                             PlaybackQueueSheet(PlaybackQueue(tracks, 1), true, {}, {}, {}, { _, _ -> }, {}, {})
                         }

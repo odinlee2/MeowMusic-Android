@@ -141,7 +141,7 @@ fun DownloadsScreen(
     ) {
         // Header
         item {
-            if (colors.isClassic) ClassicBar("下载",
+            if (colors.usesBar) ClassicBar("下载",
                 leading = { ClassicKey("导入歌单", onOpenPlaylistImport, Icons.AutoMirrored.Rounded.PlaylistAdd) },
                 trailing = {
                     if (segment == DownloadsSegment.TASKS && tasks.isNotEmpty()) {
@@ -850,4 +850,5 @@ private fun EmptySectionCard(
             Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
         }
     }
+    if (colors.isJade) JadeFootnote(Modifier.fillMaxWidth().padding(top = 20.dp).height(172.dp))
 }

@@ -58,7 +58,7 @@ internal fun PlaybackQueueSheet(
             }
             LazyColumn(
                 state = list,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).classicGroup(colors.isClassic)
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).musicGroup(colors)
                     .clip(RoundedCornerShape(12.dp)).background(colors.surfaceCard)
             ) {
                 itemsIndexed(order.tracks) { index, track ->
@@ -70,7 +70,7 @@ internal fun PlaybackQueueSheet(
                             .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(Modifier.size(44.dp).classicCover(colors.isClassic)
+                        Box(Modifier.size(44.dp).musicCover(colors)
                             .clip(RoundedCornerShape(5.dp)).background(colors.chipContainer),
                             contentAlignment = Alignment.Center) {
                             Icon(Icons.Rounded.MusicNote, null, tint = colors.textSecondary)
@@ -122,6 +122,7 @@ internal fun PlaybackQueueSheet(
                         Modifier.padding(start = 66.dp), color = colors.hairline)
                 }
             }
+            if (colors.isJade) JadeFootnote(Modifier.fillMaxWidth().height(104.dp))
         }
     }
     if (confirmClear) AlertDialog(

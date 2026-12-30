@@ -85,7 +85,7 @@ fun LibraryToolsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        if (colors.isClassic) ClassicBar("曲库体检与维护", onBack, trailing = {
+        if (colors.usesBar) ClassicBar("曲库体检与维护", onBack, trailing = {
             ClassicKey("重新扫描", onRescan, Icons.Rounded.Refresh, !state.scanning)
         }) else Row(
             modifier = Modifier

@@ -1,5 +1,6 @@
 package com.lenomusic.android
 
+import com.lenomusic.android.data.AppStyle
 import com.lenomusic.android.ui.screens.LibrarySort
 import com.lenomusic.android.ui.screens.libraryResults
 import com.lenomusic.android.ui.screens.wallIndex
@@ -14,6 +15,20 @@ class PlayerAndLibraryTest {
     private val b = SongTrack("2", "River", "Winter", album = "Night", ext = "flac", durationSec = 150, sizeBytes = 20)
     private val c = SongTrack("3", "Coast", "Summer", album = "Ocean", ext = "wav", durationSec = 200, sizeBytes = 30)
     private val tracks = listOf(a, b, c)
+
+    @Test fun oldThemePreferenceSurvivesUpgrade() {
+        assertEquals(AppStyle.CLASSIC, AppStyle.fromPreference(null, true))
+        assertEquals(AppStyle.MODERN, AppStyle.fromPreference(null, false))
+        assertEquals(AppStyle.MODERN, AppStyle.fromPreference(null, null))
+        assertEquals(AppStyle.CLASSIC, AppStyle.fromPreference("unknown", true))
+    }
+
+    @Test fun explicitStyleOverridesOldSwitch() {
+        for (style in AppStyle.entries) {
+            assertEquals(style, AppStyle.fromPreference(style.key, true))
+            assertEquals(style, AppStyle.fromPreference(style.key, false))
+        }
+    }
 
     @Test fun coverWallWrapsInBothDirections() {
         assertEquals(11, wallIndex(-1, 12))

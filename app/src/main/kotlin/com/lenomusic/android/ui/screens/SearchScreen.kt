@@ -153,7 +153,7 @@ fun SearchScreen(
         ) {
             // Header with multi-select toggle
             item {
-                if (colors.isClassic) ClassicBar("搜索",
+                if (colors.usesBar) ClassicBar("搜索",
                     leading = { ClassicKey("导入歌单", onOpenPlaylistImport, Icons.AutoMirrored.Rounded.PlaylistAdd) },
                     trailing = {
                         if (visibleTracks.isNotEmpty() && viewMode == SearchViewMode.TRACKS) {
@@ -414,6 +414,10 @@ fun SearchScreen(
                         }
                     }
                 }
+            }
+
+            if (colors.isJade && snap.keyword.isBlank() && !snap.isSearching && visibleTracks.isEmpty()) {
+                item { JadeFootnote(Modifier.fillMaxWidth().padding(top = 36.dp).height(188.dp)) }
             }
 
             // Results Rendering by View Mode

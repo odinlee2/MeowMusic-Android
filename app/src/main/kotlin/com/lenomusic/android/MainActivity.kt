@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settings by appViewModel.settings.collectAsStateWithLifecycle()
-            LenoMusicTheme(classic = settings.classicStyle) {
+            LenoMusicTheme(style = settings.style) {
                 LenoMusicRoot(
                     viewModel = appViewModel,
                     settings = settings,

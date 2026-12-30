@@ -155,7 +155,7 @@ fun NowPlayingView(
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    val classic = LenoTheme.colors.isClassic
+    val useDeck = LenoTheme.colors.usesBar
     val playerAccent = Color(0xFFFF5C82)
     val keyColor = Color.White
     val stageGradient = Brush.verticalGradient(
@@ -167,7 +167,7 @@ fun NowPlayingView(
     )
 
     val viewport = LocalWindowInfo.current.containerSize
-    if (classic || (showDismissHeader && viewport.width > viewport.height)) {
+    if (useDeck || (showDismissHeader && viewport.width > viewport.height)) {
         DeckPlayer(
             playback, audioPath, lyricMode, isFavorite, onDismiss.takeIf { showDismissHeader }, onWall,
             onTogglePlayPause, onNext, onPrevious, onSeekTo, onCycleLoopMode, showLyricsFull,
@@ -833,10 +833,12 @@ internal fun SynchronizedLyricStage(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val jade = LenoTheme.colors.isJade
+    val textInk = if (jade) pine else Color.White
     if (isLoading || lines.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            if (isLoading) CircularProgressIndicator(color = Color.White.copy(alpha = 0.8f))
-            else Text("暂无同步歌词", color = Color.White.copy(alpha = 0.65f))
+            if (isLoading) CircularProgressIndicator(color = textInk.copy(alpha = 0.8f))
+            else Text("暂无同步歌词", color = textInk.copy(alpha = 0.65f))
         }
         return
     }
@@ -855,7 +857,7 @@ internal fun SynchronizedLyricStage(
     LaunchedEffect(active, lines, browsing, dragging, lyricMode) {
         if (!browsing && !dragging) list.animateScrollToItem(active.coerceAtLeast(0))
     }
-    val accent = if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
+    val accent = if (jade) Color(0xFF005740) else if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
     BoxWithConstraints(modifier) {
         val pad = (maxHeight * 0.46f - 22.dp).coerceAtLeast(0.dp)
         LazyColumn(
@@ -875,11 +877,11 @@ internal fun SynchronizedLyricStage(
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                     .clickable { browsing = false; onSeekTo(line.startMs) }
                     .graphicsLayer {
-                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        transformOrigin = TransformOrigin(if (jade) 0.5f else 0f, 0.5f)
                         scaleX = 0.88f + focus * 0.12f
                         scaleY = scaleX
-                        alpha = 0.46f + focus * 0.54f
-                    }.padding(vertical = 7.dp)) {
+                        alpha = if (jade) 0.72f + focus * 0.28f else 0.46f + focus * 0.54f
+                    }.padding(vertical = 7.dp), horizontalAlignment = if (jade) Alignment.CenterHorizontally else Alignment.Start) {
                     val translated = lyricMode == LyricMode.TRANS && line.translation.isNotBlank()
                     val text = when {
                         translated -> line.translation
@@ -889,20 +891,21 @@ internal fun SynchronizedLyricStage(
                     if (current && !translated && line.words.isNotEmpty() && text.isNotEmpty()) {
                         TimedLyric(text, line, positionMs, accent)
                     } else {
-                        Text(text, color = Color.White, fontWeight = FontWeight.Bold,
+                        Text(text, color = if (jade && current) accent else textInk, fontWeight = FontWeight.Bold,
+                            textAlign = if (jade) androidx.compose.ui.text.style.TextAlign.Center else null,
                             fontSize = 22.sp, lineHeight = 30.sp)
                     }
                     if (lyricMode == LyricMode.BOTH && line.translation.isNotBlank()) {
                         Spacer(Modifier.height(3.dp))
                         Text(line.translation, style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.78f))
+                            color = textInk.copy(alpha = 0.78f))
                     }
                 }
             }
         }
         if (browsing) {
             TextButton(onClick = { browsing = false }, modifier = Modifier.align(Alignment.BottomEnd)
-                .background(Color(0xDC15171B), RoundedCornerShape(20.dp))) {
+                .background(if (jade) paper else Color(0xDC15171B), RoundedCornerShape(20.dp))) {
                 Text("回到当前句", color = accent)
             }
         } else if (gap != LyricGapStage.NONE) {
@@ -926,13 +929,15 @@ private fun TimedLyric(text: String, line: LyricLine, position: Long, accent: Co
         if (kotlin.math.abs(clock.value - position) > 450f) clock.snapTo(position.toFloat())
         else clock.animateTo(position.toFloat(), tween(115, easing = LinearEasing))
     }
+    val jade = LenoTheme.colors.isJade
+    val align = if (jade) androidx.compose.ui.text.style.TextAlign.Center else null
     val words = line.words
     val base = remember(line) { words.runningFold(0) { offset, word -> offset + word.text.length } }
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
     Box {
         Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold,
-            color = Color.White.copy(alpha = 0.52f), onTextLayout = { layout = it })
-        Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = accent,
+            textAlign = align, color = if (jade) Color(0xFF82796B) else Color.White.copy(alpha = 0.52f), onTextLayout = { layout = it })
+        Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, textAlign = align, color = accent,
             modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
                 val result = layout ?: return@drawWithContent
                 val time = clock.value.toLong()
@@ -959,6 +964,7 @@ private fun BreathingGapIndicator(
     label: String,
     modifier: Modifier = Modifier
 ) {
+    val dot = if (LenoTheme.colors.isJade) pine else Color.White
     val transition = rememberInfiniteTransition(label = "gap_dots")
     val a1 by transition.animateFloat(
         initialValue = 0.25f, targetValue = 0.95f,
@@ -984,14 +990,14 @@ private fun BreathingGapIndicator(
                     .size(7.dp)
                     .alpha(alpha)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(dot)
             )
         }
         Spacer(Modifier.width(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.68f)
+            color = dot.copy(alpha = 0.68f)
         )
     }
 }

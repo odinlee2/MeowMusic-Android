@@ -1,5 +1,6 @@
 package com.lenomusic.android.ui.state
 
+import com.lenomusic.android.data.AppStyle
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -1245,8 +1246,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun setClassicStyle(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.updateClassicStyle(enabled) }
+    fun setStyle(style: AppStyle) {
+        viewModelScope.launch { settingsRepo.updateStyle(style) }
     }
 
     fun setLimitPerSource(limit: Int) {

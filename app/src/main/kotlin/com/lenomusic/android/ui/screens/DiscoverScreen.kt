@@ -143,7 +143,9 @@ fun DiscoverScreen(
             contentPadding = bottomContentPadding
         ) {
             item("header") {
-                if (colors.isClassic) ClassicBar("发现", trailing = {
+                if (colors.usesBar) ClassicBar("发现", leading = {
+                    if (colors.isJade) CatSeal(Modifier.padding(10.dp).size(24.dp))
+                }, trailing = {
                     ClassicKey("刷新推荐", onRefreshAll, Icons.Rounded.Refresh)
                 }) else Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
@@ -269,6 +271,7 @@ fun DiscoverScreen(
 @Composable
 private fun SectionHeader(title: String, loading: Boolean = false) {
     val colors = LenoTheme.colors
+    if (colors.isJade) return JadeSection(title, loading)
     Row(Modifier.padding(start = 20.dp, top = 28.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
         if (loading) {
@@ -280,6 +283,7 @@ private fun SectionHeader(title: String, loading: Boolean = false) {
 
 @Composable
 private fun RadioHero(summary: String, loading: Boolean, hasQueue: Boolean, onPlay: () -> Unit, onRefresh: () -> Unit) {
+    if (LenoTheme.colors.isJade) return JadeRadio(summary, loading, hasQueue, onPlay, onRefresh)
     if (LenoTheme.colors.isClassic) {
         ClassicRadio(summary, loading, hasQueue, onPlay, onRefresh)
         return
@@ -359,7 +363,9 @@ private fun SmartMixCard(mix: LocalSmartMix, onPlay: () -> Unit) {
     }
     Surface(onClick = onPlay, shape = RoundedCornerShape(LenoRadii.card), color = colors.surfaceCard) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (colors.isClassic) ClassicTile(icon, tint) else Box(Modifier.size(48.dp).background(tint, CircleShape), contentAlignment = Alignment.Center) {
+            if (colors.isJade) Box(Modifier.size(42.dp).jadeStone(pale = true), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = pine)
+            } else if (colors.isClassic) ClassicTile(icon, tint) else Box(Modifier.size(48.dp).background(tint, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(icon, contentDescription = null, tint = Color.White)
             }
             Spacer(Modifier.width(12.dp))
@@ -402,7 +408,7 @@ private fun RadioTrackRow(
         Box(
             modifier = Modifier
                 .size(52.dp)
-                .classicCover(colors.isClassic)
+                .musicCover(colors)
                 .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else 12.dp))
                 .background(colors.chipContainer),
             contentAlignment = Alignment.Center
@@ -468,8 +474,8 @@ private fun PlaylistSquareCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .classicCover(colors.isClassic)
-                .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else 16.dp))
+                .musicCover(colors)
+                .clip(RoundedCornerShape(if (colors.usesBar) 2.dp else 16.dp))
                 .background(colors.chipContainer)
         ) {
             Icon(Icons.Rounded.MusicNote, null, Modifier.align(Alignment.Center).size(32.dp), tint = colors.textSecondary)
@@ -544,7 +550,7 @@ private fun DiscoverPlaylistDetailView(
         contentPadding = bottomContentPadding
     ) {
         item {
-            if (colors.isClassic) ClassicBar("精选歌单", onBack) else Row(
+            if (colors.usesBar) ClassicBar("精选歌单", onBack) else Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 8.dp),

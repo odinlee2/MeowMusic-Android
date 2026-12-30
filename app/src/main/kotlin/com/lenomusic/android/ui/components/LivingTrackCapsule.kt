@@ -54,12 +54,12 @@ fun LivingTrackCapsule(
 ) {
     val track = playback.currentTrack ?: return
     val colors = LenoTheme.colors
-    val shape = RoundedCornerShape(if (colors.isClassic) 0.dp else LenoRadii.capsuleOuter)
+    val shape = RoundedCornerShape(if (colors.usesBar) 0.dp else LenoRadii.capsuleOuter)
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (colors.isClassic) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+            .then(if (colors.usesBar) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             .clip(shape)
             .clickable(onClick = onExpand)
             .semantics { contentDescription = "正在播放 ${track.name}，点击展开全屏播放页" },
@@ -68,7 +68,7 @@ fun LivingTrackCapsule(
         shadowElevation = 6.dp,
         border = BorderStroke(1.dp, colors.glassBorder)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().then(if (colors.isClassic) Modifier.background(classicMetal) else Modifier)) {
+        Column(modifier = Modifier.fillMaxWidth().then(if (colors.isJade) Modifier.silk(true) else if (colors.isClassic) Modifier.background(classicMetal) else Modifier)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -79,7 +79,7 @@ fun LivingTrackCapsule(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .classicCover(colors.isClassic)
+                        .musicCover(colors)
                         .clip(RoundedCornerShape(if (colors.isClassic) 2.dp else LenoRadii.capsuleInnerArt))
                         .background(colors.chipContainer),
                     contentAlignment = Alignment.Center
@@ -136,7 +136,7 @@ fun LivingTrackCapsule(
                 // 48dp touch targets
                 IconButton(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.size(48.dp).classicChrome(colors.isClassic)
+                    modifier = Modifier.size(48.dp).then(if (colors.isJade) Modifier.padding(5.dp).jadeStone(pale = true) else Modifier.classicChrome(colors.isClassic))
                 ) {
                     if (playback.isBuffering) {
                         CircularProgressIndicator(
@@ -156,7 +156,7 @@ fun LivingTrackCapsule(
 
                 IconButton(
                     onClick = onNext,
-                    modifier = Modifier.size(48.dp).classicChrome(colors.isClassic)
+                    modifier = Modifier.size(48.dp).then(if (colors.isJade) Modifier.padding(5.dp).jadeStone(pale = true) else Modifier.classicChrome(colors.isClassic))
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,

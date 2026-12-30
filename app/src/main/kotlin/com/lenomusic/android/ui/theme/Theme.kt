@@ -1,5 +1,6 @@
 package com.lenomusic.android.ui.theme
 
+import com.lenomusic.android.data.AppStyle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -36,8 +37,11 @@ data class LenoExtendedColors(
     val hairline: Color,
     val chipContainer: Color,
     val isDark: Boolean,
-    val isClassic: Boolean = false
-)
+    val isClassic: Boolean = false,
+    val isJade: Boolean = false
+) {
+    val usesBar get() = isClassic || isJade
+}
 
 internal val LightExtendedColors = LenoExtendedColors(
     surfaceCanvas = Color(0xFFF6F6F8),
@@ -104,7 +108,7 @@ object LenoRadii {
     val heroArt = 20.dp
 }
 
-private val LenoTypography = Typography(
+internal val LenoTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
@@ -161,11 +165,12 @@ private val LenoTypography = Typography(
 @Composable
 fun LenoMusicTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    classic: Boolean = false,
+    style: AppStyle = AppStyle.MODERN,
     content: @Composable () -> Unit
 ) {
     val ext = when {
-        classic -> ClassicColors
+        style == AppStyle.CLASSIC -> ClassicColors
+        style == AppStyle.JADE -> JadeColors
         darkTheme -> DarkExtendedColors
         else -> LightExtendedColors
     }
@@ -199,7 +204,7 @@ fun LenoMusicTheme(
         )
     }
 
-    val scheme = if (classic) m3Scheme.copy(
+    val scheme = if (ext.isJade) jadeScheme(m3Scheme) else if (ext.isClassic) m3Scheme.copy(
         primaryContainer = Color(0xFFD1E4F8),
         secondaryContainer = Color(0xFFCBDEEF),
         onSecondaryContainer = Color(0xFF123B6B),
@@ -208,7 +213,7 @@ fun LenoMusicTheme(
     CompositionLocalProvider(LocalLenoColors provides ext) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = LenoTypography,
+            typography = if (ext.isJade) JadeTypography else LenoTypography,
             content = content
         )
     }

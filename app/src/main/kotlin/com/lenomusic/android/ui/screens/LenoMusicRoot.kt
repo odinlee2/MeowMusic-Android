@@ -178,7 +178,7 @@ fun LenoMusicRoot(
     val view = LocalView.current
     val window = (view.context as? Activity)?.window
     if (window != null) {
-        val darkStage = wallVisible || (showNowPlaying && !showSettings && !showDspStudio)
+        val darkStage = !colors.isJade && (wallVisible || (showNowPlaying && !showSettings && !showDspStudio))
         SideEffect {
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !colors.isDark && !darkStage
@@ -336,8 +336,8 @@ fun LenoMusicRoot(
                                 onNext = viewModel::nextTrack
                             )
                         }
-                        if (colors.isClassic) {
-                            ClassicTabs(activeTab, activeDownloadCount, viewModel::selectTab)
+                        if (colors.usesBar) {
+                            ThemedTabs(activeTab, activeDownloadCount, viewModel::selectTab)
                         } else NavigationBar(
                             containerColor = colors.surfaceCard,
                             tonalElevation = 0.dp
@@ -456,7 +456,7 @@ fun LenoMusicRoot(
                 storageStatus = storageStatus,
                 onBack = viewModel::closeSettings,
                 onToggleSource = viewModel::toggleSource,
-                onSetClassicStyle = viewModel::setClassicStyle,
+                onSetStyle = viewModel::setStyle,
                 onSetLimit = viewModel::setLimitPerSource,
                 onSetDedupeSearch = viewModel::setDedupeSearchResults,
                 onSetWorkers = viewModel::setDownloadWorkers,
@@ -635,23 +635,27 @@ fun LenoMusicRoot(
 }
 
 @Composable
-private fun ClassicTabs(activeTab: RootTab, downloads: Int, select: (RootTab) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(classicTabGlass).selectableGroup().padding(4.dp)) {
+private fun ThemedTabs(activeTab: RootTab, downloads: Int, select: (RootTab) -> Unit) {
+    val jade = LenoTheme.colors.isJade
+    Row(Modifier.fillMaxWidth().then(if (jade) Modifier.silk(true) else Modifier.background(classicTabGlass)).selectableGroup().padding(4.dp)) {
         RootTab.entries.forEach { tab ->
             val selected = activeTab == tab
-            val tint = if (selected) Color(0xFF6FCEFF) else Color(0xFFCCCCD1)
+            val tint = if (jade) pine else if (selected) Color(0xFF6FCEFF) else Color(0xFFCCCCD1)
             Column(
                 Modifier.weight(1f).background(
-                    if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                    if (!jade && selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
                     RoundedCornerShape(6.dp)
                 ).selectable(selected, role = Role.Tab) { select(tab) }.padding(vertical = 5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                CompositionLocalProvider(LocalContentColor provides tint) {
-                    TabIconWithBadge(tab, downloads)
+                Box(if (jade) Modifier.size(34.dp) else Modifier, contentAlignment = Alignment.Center) {
+                    if (jade && selected) Box(Modifier.matchParentSize().jadeStone())
+                    CompositionLocalProvider(LocalContentColor provides if (jade && selected) paper else tint) {
+                        TabIconWithBadge(tab, downloads)
+                    }
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(tab.label, color = if (selected) Color.White else tint, style = MaterialTheme.typography.labelSmall)
+                Text(tab.label, color = if (!jade && selected) Color.White else tint, style = MaterialTheme.typography.labelSmall)
             }
         }
     }

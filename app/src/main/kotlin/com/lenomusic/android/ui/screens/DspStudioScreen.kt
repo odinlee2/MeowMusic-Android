@@ -119,7 +119,7 @@ fun DspStudioScreen(
             .navigationBarsPadding()
     ) {
         // Top Header
-        if (colors.isClassic) {
+        if (colors.usesBar) {
             ClassicBar("64-bit DSP 调音台", onBack)
             Text(
                 if (audioPath.usbExclusiveReady) "USB 独占直通就绪 · " + audioPath.usbDeviceName

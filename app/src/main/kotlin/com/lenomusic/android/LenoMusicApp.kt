@@ -185,7 +185,7 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
             playbackReady.await()
             kotlinx.coroutines.flow.combine(
                 playbackController.state.map { it.currentTrack to it.isPlaying }.distinctUntilChanged(),
-                settingsRepository.settingsFlow.map { it.classicStyle }.distinctUntilChanged()
+                settingsRepository.settingsFlow.map { it.style }.distinctUntilChanged()
             ) { _, _ -> Unit }.collect {
                 PlayerWidget.refresh(this@LenoMusicApp)
             }

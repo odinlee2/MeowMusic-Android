@@ -1,5 +1,6 @@
 package com.lenomusic.android.playback
 
+import com.lenomusic.android.data.AppStyle
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -55,18 +56,22 @@ class PlayerWidget : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, PlayerWidget::class.java))
             if (ids.isEmpty()) return
-            val classic = app.settingsRepository.settingsFlow.first().classicStyle
-            manager.updateAppWidget(ids, render(app, app.playbackController.state.value, classic))
+            val style = app.settingsRepository.settingsFlow.first().style
+            manager.updateAppWidget(ids, render(app, app.playbackController.state.value, style))
         }
 
-        internal fun render(context: Context, state: PlaybackUiState, classic: Boolean): RemoteViews {
+        internal fun render(context: Context, state: PlaybackUiState, style: AppStyle): RemoteViews {
             val track = state.currentTrack
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), flags)
             fun command(action: String): PendingIntent = if (track == null) open else
                 PendingIntent.getBroadcast(context, 0, Intent(context, PlayerWidget::class.java).setAction(action), flags)
             return RemoteViews(context.packageName, R.layout.player_widget).apply {
-                setInt(R.id.widget_root, "setBackgroundResource", if (classic) R.drawable.widget_steel else R.drawable.widget_ink)
+                setInt(R.id.widget_root, "setBackgroundResource", when (style) {
+                    AppStyle.CLASSIC -> R.drawable.widget_steel
+                    AppStyle.JADE -> R.drawable.widget_jade
+                    AppStyle.MODERN -> R.drawable.widget_ink
+                })
                 setTextViewText(R.id.widget_title, track?.name ?: context.getString(R.string.app_name))
                 setTextViewText(R.id.widget_artist, track?.artist ?: context.getString(R.string.widget_empty))
                 val art = track?.coverUrl?.let(::thumbnail)

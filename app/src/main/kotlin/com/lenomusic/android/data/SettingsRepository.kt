@@ -21,6 +21,17 @@ import kotlinx.serialization.json.Json
 
 private val Context.lenoDataStore by preferencesDataStore(name = "lenomusic_settings")
 
+enum class AppStyle(val key: String, val label: String) {
+    MODERN("modern", "现代简约"),
+    CLASSIC("classic", "经典拟物"),
+    JADE("jade", "青山听雨");
+
+    companion object {
+        fun fromPreference(key: String?, legacyClassic: Boolean?) =
+            entries.firstOrNull { it.key == key } ?: if (legacyClassic == true) CLASSIC else MODERN
+    }
+}
+
 data class AppSettings(
     val enabledSources: Set<SourceId> = SourceId.defaultEnabled,
     val limitPerSource: Int = 20,
@@ -45,7 +56,7 @@ data class AppSettings(
     val usbDirectBypass: Boolean = true,
     val fixedDigitalVolume: Boolean = false,
     val rememberDeviceVolume: Boolean = true,
-    val classicStyle: Boolean = false,
+    val style: AppStyle = AppStyle.MODERN,
     val deviceVolumes: Map<String, Int> = emptyMap()
 ) {
     fun toDownloadOptions(
@@ -95,6 +106,7 @@ class SettingsRepository(private val context: Context) {
         val USB_DIRECT_BYPASS = booleanPreferencesKey("usb_direct_bypass")
         val FIXED_DIGITAL_VOLUME = booleanPreferencesKey("fixed_digital_volume")
         val REMEMBER_DEVICE_VOLUME = booleanPreferencesKey("remember_device_volume")
+        val STYLE = stringPreferencesKey("appearance")
         val CLASSIC_STYLE = booleanPreferencesKey("classic_style")
         val DEVICE_VOLUMES_JSON = stringPreferencesKey("device_volumes_json")
     }
@@ -132,15 +144,15 @@ class SettingsRepository(private val context: Context) {
             usbDirectBypass = prefs[Keys.USB_DIRECT_BYPASS] ?: true,
             fixedDigitalVolume = prefs[Keys.FIXED_DIGITAL_VOLUME] ?: false,
             rememberDeviceVolume = prefs[Keys.REMEMBER_DEVICE_VOLUME] ?: true,
-            classicStyle = prefs[Keys.CLASSIC_STYLE] ?: false,
+            style = AppStyle.fromPreference(prefs[Keys.STYLE], prefs[Keys.CLASSIC_STYLE]),
             deviceVolumes = prefs[Keys.DEVICE_VOLUMES_JSON]
                 ?.let { raw -> runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrNull() }
                 .orEmpty()
         )
     }
 
-    suspend fun updateClassicStyle(enabled: Boolean) {
-        context.lenoDataStore.edit { it[Keys.CLASSIC_STYLE] = enabled }
+    suspend fun updateStyle(style: AppStyle) {
+        context.lenoDataStore.edit { it[Keys.STYLE] = style.key }
     }
 
     suspend fun updateSources(sources: Set<SourceId>) {

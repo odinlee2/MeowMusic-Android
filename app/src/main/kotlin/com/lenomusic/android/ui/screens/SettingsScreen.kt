@@ -1,5 +1,6 @@
 package com.lenomusic.android.ui.screens
 
+import com.lenomusic.android.data.AppStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -66,7 +67,7 @@ fun SettingsScreen(
     storageStatus: StorageStatus,
     onBack: () -> Unit,
     onToggleSource: (SourceId) -> Unit,
-    onSetClassicStyle: (Boolean) -> Unit,
+    onSetStyle: (AppStyle) -> Unit,
     onSetLimit: (Int) -> Unit,
     onSetDedupeSearch: (Boolean) -> Unit,
     onSetWorkers: (Int) -> Unit,
@@ -107,7 +108,7 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        if (colors.isClassic) ClassicBar("设置", onBack) else Row(
+        if (colors.usesBar) ClassicBar("设置", onBack) else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -128,7 +129,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item("appearance") {
-                AppearancePicker(settings.classicStyle, onSetClassicStyle)
+                AppearancePicker(settings.style, onSetStyle)
             }
 
             item("transitions") {
@@ -721,7 +722,7 @@ private fun SettingsGroup(
         Surface(
             shape = RoundedCornerShape(if (colors.isClassic) 11.dp else LenoRadii.card),
             color = colors.surfaceCard,
-            modifier = Modifier.fillMaxWidth().classicGroup(colors.isClassic)
+            modifier = Modifier.fillMaxWidth().musicGroup(colors)
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 content()

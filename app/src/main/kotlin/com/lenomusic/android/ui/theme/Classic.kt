@@ -1,5 +1,6 @@
 package com.lenomusic.android.ui.theme
 
+import com.lenomusic.android.data.AppStyle
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,6 +62,7 @@ private val gloss = Brush.verticalGradient(
 )
 
 fun Modifier.musicCanvas(colors: LenoExtendedColors): Modifier {
+    if (colors.isJade) return silk()
     if (!colors.isClassic) return background(colors.surfaceCanvas)
     return background(colors.surfaceCanvas).drawBehind {
         val pitch = 5.dp.toPx()
@@ -91,11 +93,14 @@ fun Modifier.tableBevel(): Modifier {
     }
 }
 
-fun Modifier.classicGroup(enabled: Boolean): Modifier = if (!enabled) this else
+fun Modifier.musicGroup(colors: LenoExtendedColors): Modifier =
+    if (colors.isJade) border(0.75.dp, gold, RoundedCornerShape(10.dp))
+    else if (!colors.isClassic) this else
     shadow(1.dp, RoundedCornerShape(11.dp)).border(1.dp, edge, RoundedCornerShape(11.dp))
 
-fun Modifier.classicCover(enabled: Boolean): Modifier {
-    if (!enabled) return this
+fun Modifier.musicCover(colors: LenoExtendedColors): Modifier {
+    if (colors.isJade) return mount(2.dp)
+    if (!colors.isClassic) return this
     val shape = RoundedCornerShape(4.dp)
     return shadow(4.dp, shape).background(classicMetal, shape).border(0.75.dp, edge, shape)
         .padding(3.dp).clip(RoundedCornerShape(2.dp)).drawWithContent {
@@ -119,6 +124,20 @@ fun ClassicBar(
     leading: @Composable () -> Unit = {},
     trailing: @Composable () -> Unit = {}
 ) {
+    if (LenoTheme.colors.isJade) {
+        Box(Modifier.fillMaxWidth().zIndex(if (pinned) 1f else 0f)
+            .padding(bottom = if (pinned) 0.dp else 12.dp).silk(ruled = true)
+            .padding(horizontal = 8.dp).heightIn(min = 54.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.align(Alignment.CenterStart)) {
+                if (onBack != null) JadeKey("返回", onBack, Icons.AutoMirrored.Rounded.ArrowBack)
+                else leading()
+            }
+            Text(title, Modifier.padding(horizontal = 66.dp), color = pine, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall)
+            Box(Modifier.align(Alignment.CenterEnd)) { trailing() }
+        }
+        return
+    }
     Box(
         Modifier.fillMaxWidth().zIndex(if (pinned) 1f else 0f)
             .padding(bottom = if (pinned) 0.dp else 14.dp).shadow(if (pinned) 5.dp else 2.dp)
@@ -143,6 +162,7 @@ fun ClassicBar(
 
 @Composable
 fun ClassicKey(label: String, onClick: () -> Unit, icon: ImageVector? = null, enabled: Boolean = true) {
+    if (LenoTheme.colors.isJade) return JadeKey(label, onClick, icon, enabled)
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
     val shape = RoundedCornerShape(7.dp)
@@ -185,44 +205,40 @@ fun ClassicSwitch(checked: Boolean, label: String, onChange: (Boolean) -> Unit) 
 }
 
 @Composable
-fun AppearancePicker(classic: Boolean, onChange: (Boolean) -> Unit) {
+fun AppearancePicker(current: AppStyle, onChange: (AppStyle) -> Unit) {
     val colors = LenoTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Text("界面风格", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary,
             modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (retro in listOf(false, true)) {
-                val active = classic == retro
-                val shape = RoundedCornerShape(12.dp)
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (style in AppStyle.entries) {
+                val active = current == style
+                val shape = RoundedCornerShape(10.dp)
                 Column(Modifier.weight(1f).clip(shape).background(colors.surfaceCard)
                     .border(if (active) 2.dp else 1.dp, if (active) colors.accentText else colors.hairline, shape)
-                    .selectable(active, role = Role.RadioButton) { if (!active) onChange(retro) }
-                    .padding(10.dp)) {
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-                        .musicCanvas(if (retro) ClassicColors else if (androidx.compose.foundation.isSystemInDarkTheme()) DarkExtendedColors else LightExtendedColors)) {
-                        Box(Modifier.fillMaxWidth().height(16.dp).then(if (retro) Modifier.background(blueBar) else Modifier),
-                            contentAlignment = if (retro) Alignment.Center else Alignment.CenterStart) {
-                            Box(Modifier.padding(horizontal = 8.dp).size(28.dp, 5.dp)
-                                .background(if (retro) Color.White else Color(0xFF99999F), CircleShape))
+                    .selectable(active, role = Role.RadioButton) { if (!active) onChange(style) }
+                    .padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val retro = style == AppStyle.CLASSIC
+                    val jade = style == AppStyle.JADE
+                    val tint = if (jade) pine else if (retro) Color.White else LightExtendedColors.accentFill
+                    Box(Modifier.fillMaxWidth().height(98.dp).clip(RoundedCornerShape(6.dp))
+                        .background(if (retro) Color(0xFF20232A) else if (jade) paper else Color(0xFFFFE4EB)),
+                        contentAlignment = Alignment.Center) {
+                        if (jade) Landscape(Modifier.matchParentSize(), portrait = true)
+                        else Box(Modifier.padding(bottom = 19.dp).size(46.dp).clip(CircleShape)
+                            .background(if (retro) classicMetal else Brush.verticalGradient(listOf(Color.White, Color(0xFFFFB8C9)))),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.MusicNote, null, tint = if (retro) Color.DarkGray else tint)
                         }
-                        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (retro) ClassicTile(Icons.Rounded.MusicNote, Color(0xFFEF7925))
-                            else Box(Modifier.size(32.dp).background(Color(0xFFD62254), RoundedCornerShape(9.dp)),
-                                contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.MusicNote, null, tint = Color.White)
-                            }
-                            Column(Modifier.padding(start = 8.dp)) {
-                                Box(Modifier.fillMaxWidth(0.9f).height(4.dp).background(Color(0xFF8191A1), CircleShape))
-                                Spacer(Modifier.height(5.dp))
-                                Box(Modifier.fillMaxWidth(0.6f).height(4.dp).background(Color(0xFF98A7B7), CircleShape))
-                            }
+                        Row(Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            for (n in 0..2) Box(Modifier.size(if (n == 1) 13.dp else 7.dp).background(tint, CircleShape))
                         }
+                        if (active) Icon(Icons.Rounded.CheckCircle, null, tint = colors.accentText,
+                            modifier = Modifier.align(Alignment.TopEnd).size(20.dp).background(Color.White, CircleShape))
                     }
-                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (retro) "经典拟物" else "现代简约", style = MaterialTheme.typography.labelLarge,
-                            color = colors.textPrimary, modifier = Modifier.weight(1f))
-                        if (active) Icon(Icons.Rounded.CheckCircle, null, tint = colors.accentText, modifier = Modifier.size(18.dp))
-                    }
+                    Text(style.label, Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary)
                 }
             }
         }
