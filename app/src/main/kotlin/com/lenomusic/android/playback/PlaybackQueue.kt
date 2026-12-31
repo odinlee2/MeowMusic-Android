@@ -3,6 +3,16 @@ package com.lenomusic.android.playback
 import com.lenomusic.engine.model.LoopMode
 import com.lenomusic.engine.model.SongTrack
 
+/** Keep playlist occurrences in order. Only the active and prebuffered rows need playable sources. */
+internal fun discoveryTracks(items: List<com.lenomusic.engine.playlist.ImportTrackItem>) =
+    items.mapIndexed { index, item ->
+        SongTrack(
+            id = "discovery:$index:" + item.platform + ":" + item.platformId + ":" + item.title + ":" + item.artist,
+            name = item.title, artist = item.artist, album = item.album, durationSec = item.durationSec,
+            discoveryItem = item
+        )
+    }
+
 /** Positions identify occurrences, including two copies of the same recording. */
 data class PlaybackQueue(
     val tracks: List<SongTrack> = emptyList(),

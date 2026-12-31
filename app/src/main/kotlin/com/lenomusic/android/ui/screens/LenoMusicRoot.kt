@@ -61,8 +61,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import com.lenomusic.android.playback.PlaybackUiState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -96,17 +98,14 @@ import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.TrackLanguage
 
-/**
- * Adaptive root container (layout.md > Adaptability > Size classes):
- * - Compact (< 600dp): 3-tab Bottom NavigationBar + floating Living Track Capsule
- * - Expanded (>= 600dp): NavigationRail + 55/45 split-pane (Master list + persistent Now Playing stage)
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LenoMusicRoot(
     viewModel: AppViewModel,
     settings: com.lenomusic.android.data.AppSettings,
     libraryScroll: LazyListState = rememberLazyListState(),
+    playback: PlaybackUiState = viewModel.playbackState.collectAsStateWithLifecycle().value,
+    localTracks: List<SongTrack> = viewModel.localTracks.collectAsStateWithLifecycle().value,
     onRequestPublicStorageAccess: () -> Unit = {}
 ) {
     val colors = LenoTheme.colors
@@ -117,10 +116,8 @@ fun LenoMusicRoot(
     val downloadsCategory by viewModel.downloadsCategory.collectAsStateWithLifecycle()
     val searchViewMode by viewModel.searchViewMode.collectAsStateWithLifecycle()
     val dspStore by viewModel.dspStore.collectAsStateWithLifecycle()
-    val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val audioPath by viewModel.audioPath.collectAsStateWithLifecycle()
     val storageStatus by viewModel.storageStatus.collectAsStateWithLifecycle()
-    val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val trackLanguages by viewModel.trackLanguages.collectAsStateWithLifecycle()
     val tasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
     val history by viewModel.downloadHistory.collectAsStateWithLifecycle()
@@ -160,13 +157,22 @@ fun LenoMusicRoot(
 
     val viewport = LocalWindowInfo.current.containerSize
     val landscape = viewport.width > viewport.height
+    val density = LocalDensity.current.density
+    val workspace = workspaceFor((viewport.width / density).toInt(), (viewport.height / density).toInt())
+    var paneHidden by rememberSaveable { mutableStateOf(false) }
+    val dual = workspace == Workspace.Dual && playback.currentTrack != null
+    val docked = dual && !paneHidden
+    val fullPlayer = showNowPlaying && !docked && playback.currentTrack != null
+    LaunchedEffect(docked, showNowPlaying) {
+        if (docked && showNowPlaying) viewModel.closeNowPlaying()
+    }
     val overlay = showSettings || showDspStudio || showLibraryTools || showPlaylistImport ||
         inspectTrack != null || deleteCandidate != null
     var openWall by rememberSaveable { mutableStateOf(false) }
     var dismissed by remember(landscape) { mutableStateOf(false) }
     val libraryFront = activeTab == RootTab.LIBRARY &&
         (libraryRoute == LibraryRoute.Home || libraryRoute == LibraryRoute.Albums)
-    val automatic = landscape && !dismissed && (libraryFront || showNowPlaying)
+    val automatic = workspace == Workspace.Phone && landscape && !dismissed && (libraryFront || showNowPlaying)
     val wallAlbums = remember(localTracks) {
         TrackClassifier.groupByAlbum(localTracks.filter { it.playlistName.isBlank() })
     }
@@ -177,7 +183,7 @@ fun LenoMusicRoot(
     val view = LocalView.current
     val window = (view.context as? Activity)?.window
     if (window != null) {
-        val darkStage = !colors.isJade && (wallVisible || (showNowPlaying && !showSettings && !showDspStudio))
+        val darkStage = !colors.isDaylight && !colors.isJade && (wallVisible || (fullPlayer && !overlay))
         SideEffect {
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !colors.isDark && !darkStage
@@ -204,86 +210,75 @@ fun LenoMusicRoot(
         }
     }
 
+    val playerVisible = !wallVisible && !overlay
     val motionScene = when {
         !colors.isJade || showDspStudio || showLibraryTools || showPlaylistImport || inspectTrack != null || deleteCandidate != null -> null
         showSettings -> JadeScene.Preview
         wallVisible -> JadeScene.Wall
-        showNowPlaying && playback.currentTrack != null -> JadeScene.Player
+        fullPlayer || docked -> JadeScene.Player
         else -> JadeScene.Banner
     }
-    JadeSurface(Modifier.fillMaxSize().background(colors.surfaceCanvas), motionScene, settings.jadeMist, settings.jadeRipples) {
-        val isExpanded = maxWidth >= 600.dp && maxHeight >= 560.dp
-
-        if (isExpanded) {
-            // Tablet / Unfolded Split Layout
+    val browser: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { bottom ->
+        TabContentHost(
+            activeTab = activeTab,
+            libraryRoute = libraryRoute,
+            libraryScroll = libraryScroll,
+            openAlbumWall = openAlbumWall,
+            downloadsSeg = downloadsSeg,
+            downloadsCategory = downloadsCategory,
+            historyFilter = historyFilter,
+            searchViewMode = searchViewMode,
+            viewModel = viewModel,
+            localTracks = localTracks,
+            trackLanguages = trackLanguages,
+            favorites = favorites,
+            storageStatus = storageStatus,
+            onRequestPublicStorageAccess = onRequestPublicStorageAccess,
+            tasks = tasks,
+            history = history,
+            recentSearches = recentSearches,
+            searchState = searchState,
+            discoverState = discoverState,
+            playStats = playStats,
+            settings = settings,
+            downloadedKeys = downloadedKeys,
+            currentPlayingKey = playback.currentTrack?.uniqueKey,
+            bottomContentPadding = PaddingValues(bottom = bottom)
+        )
+    }
+    JadeSurface(Modifier.fillMaxSize().background(colors.surfaceCanvas), motionScene, settings.jadeMist, settings.jadeRipples, split = docked) {
+        if (workspace != Workspace.Phone) {
+            val playerWidth = (maxWidth * .39f).coerceIn(360.dp, 500.dp)
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = colors.surfaceCanvas
             ) { innerPad ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPad)
-                        .statusBarsPadding()
-                ) {
-                    NavigationRail(
-                        containerColor = colors.surfaceCard
-                    ) {
-                        Spacer(Modifier.height(12.dp))
-                        RootTab.entries.forEach { tab ->
-                            NavigationRailItem(
-                                selected = activeTab == tab,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = { TabIconWithBadge(tab, activeDownloadCount) },
-                                label = { Text(tab.label) }
-                            )
+                Row(Modifier.fillMaxSize().padding(innerPad).consumeWindowInsets(innerPad)) {
+                    TabletRail(
+                        activeTab, activeDownloadCount, viewModel::selectTab,
+                        wall = openAlbumWall.takeIf { wallAlbums.isNotEmpty() },
+                        togglePane = if (dual) ({ paneHidden = !paneHidden }) else null,
+                        expanded = docked, settings = viewModel::openSettings
+                    )
+                    VerticalDivider(color = colors.hairline)
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                            val columns = albumColumns(maxWidth.value.toInt())
+                            CompositionLocalProvider(LocalAlbumColumns provides columns) {
+                                browser(24.dp)
+                            }
                         }
-                        Spacer(Modifier.weight(1f))
-                        NavigationRailItem(
-                            selected = showSettings,
-                            onClick = { viewModel.openSettings() },
-                            icon = { Icon(Icons.Rounded.Settings, contentDescription = "设置") },
-                            label = { Text("设置") }
-                        )
-                        Spacer(Modifier.height(12.dp))
+                        if (!docked && playback.currentTrack != null && !searchState.multiSelectMode) {
+                            LivingTrackCapsule(playback,
+                                onExpand = { if (dual) paneHidden = false else viewModel.openNowPlaying() },
+                                onTogglePlayPause = viewModel::togglePlayPause, onNext = viewModel::nextTrack)
+                        }
                     }
-
-                    VerticalDivider(color = colors.hairline)
-
-                    Box(modifier = Modifier.weight(0.55f).fillMaxHeight()) {
-                        TabContentHost(
-                            activeTab = activeTab,
-                            libraryRoute = libraryRoute,
-                            libraryScroll = libraryScroll,
-                            openAlbumWall = openAlbumWall,
-                            downloadsSeg = downloadsSeg,
-                            downloadsCategory = downloadsCategory,
-                            historyFilter = historyFilter,
-                            searchViewMode = searchViewMode,
-                            viewModel = viewModel,
-                            localTracks = localTracks,
-                            trackLanguages = trackLanguages,
-                            favorites = favorites,
-                            storageStatus = storageStatus,
-                            onRequestPublicStorageAccess = onRequestPublicStorageAccess,
-                            tasks = tasks,
-                            history = history,
-                            recentSearches = recentSearches,
-                            searchState = searchState,
-                            discoverState = discoverState,
-                            playStats = playStats,
-                            settings = settings,
-                            downloadedKeys = downloadedKeys,
-                            currentPlayingKey = playback.currentTrack?.uniqueKey,
-                            bottomContentPadding = PaddingValues(bottom = 24.dp)
-                        )
-                    }
-
-                    VerticalDivider(color = colors.hairline)
-
-                    Box(modifier = Modifier.weight(0.45f).fillMaxHeight()) {
-                        if (playback.currentTrack != null) {
+                    if (docked) {
+                        VerticalDivider(color = colors.hairline)
+                        Box(Modifier.width(playerWidth).fillMaxHeight()) {
                             NowPlayingView(
+                                playerVisible = playerVisible,
                                 playback = playback,
                                 audioPath = audioPath,
                                 lyricMode = settings.lyricMode,
@@ -311,13 +306,6 @@ fun LenoMusicRoot(
                                 onRemove = viewModel::removeQueueTrack,
                                 onKeepCurrent = viewModel::keepCurrentTrack
                             )
-                        } else {
-                            Box(
-                                modifier = Modifier.fillMaxSize().background(colors.surfaceCard),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("选择任意歌曲开始播放", color = colors.textSecondary)
-                            }
                         }
                     }
                 }
@@ -372,43 +360,19 @@ fun LenoMusicRoot(
                         .fillMaxSize()
                         .statusBarsPadding()
                 ) {
-                    TabContentHost(
-                        activeTab = activeTab,
-                        libraryRoute = libraryRoute,
-                        libraryScroll = libraryScroll,
-                        openAlbumWall = openAlbumWall,
-                        downloadsSeg = downloadsSeg,
-                        downloadsCategory = downloadsCategory,
-                        historyFilter = historyFilter,
-                        searchViewMode = searchViewMode,
-                        viewModel = viewModel,
-                        localTracks = localTracks,
-                        trackLanguages = trackLanguages,
-                        favorites = favorites,
-                        storageStatus = storageStatus,
-                        onRequestPublicStorageAccess = onRequestPublicStorageAccess,
-                        tasks = tasks,
-                        history = history,
-                        recentSearches = recentSearches,
-                        searchState = searchState,
-                        discoverState = discoverState,
-                        playStats = playStats,
-                        settings = settings,
-                        downloadedKeys = downloadedKeys,
-                        currentPlayingKey = playback.currentTrack?.uniqueKey,
-                        bottomContentPadding = PaddingValues(bottom = innerPad.calculateBottomPadding() + 16.dp)
-                    )
+                    browser(innerPad.calculateBottomPadding() + 16.dp)
                 }
             }
         }
 
-        // Full-Screen Now Playing Sheet Overlay (Phone)
+        // Full-screen player in single-pane windows
         AnimatedVisibility(
-            visible = !isExpanded && showNowPlaying && playback.currentTrack != null,
+            visible = fullPlayer,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
         ) {
             NowPlayingView(
+                playerVisible = playerVisible && showNowPlaying,
                 playback = playback,
                 audioPath = audioPath,
                 lyricMode = settings.lyricMode,
@@ -446,7 +410,7 @@ fun LenoMusicRoot(
                 toggle = viewModel::togglePlayPause, previous = viewModel::previousTrack, next = viewModel::nextTrack,
                 showPlayer = {
                     closeAlbumWall()
-                    viewModel.openNowPlaying()
+                    if (dual) paneHidden = false else viewModel.openNowPlaying()
                 }
             )
         }
@@ -574,7 +538,7 @@ fun LenoMusicRoot(
         ChoosePersonalList(viewModel, listOf(track)) { addTrack.value = null }
     }
     inspectTrack?.let { track ->
-        ModalBottomSheet(onDismissRequest = viewModel::closeTrackDetails) {
+        ModalBottomSheet(onDismissRequest = viewModel::closeTrackDetails, containerColor = colors.surfaceCard) {
             TrackDetailSheetContent(
                 track = track,
                 alternates = inspectAlternates,
@@ -673,7 +637,7 @@ private fun ThemedTabs(activeTab: RootTab, downloads: Int, select: (RootTab) -> 
 }
 
 @Composable
-private fun TabIconWithBadge(tab: RootTab, activeDownloads: Int) {
+internal fun TabIconWithBadge(tab: RootTab, activeDownloads: Int) {
     val icon: ImageVector = when (tab) {
         RootTab.LIBRARY -> Icons.Rounded.LibraryMusic
         RootTab.DISCOVER -> Icons.Rounded.Explore
@@ -743,7 +707,7 @@ private fun TabContentHost(
         )
 
         RootTab.DISCOVER -> {
-            val smartMixes = remember(localTracks, playStats, trackLanguages) {
+            val smartMixes = remember(localTracks, playStats, trackLanguages, favorites, discoverState.mixRevision) {
                 viewModel.buildLocalSmartMixes(localTracks, playStats, trackLanguages)
             }
             val tasteSummary = remember(localTracks, playStats, favorites) {
@@ -757,6 +721,9 @@ private fun TabContentHost(
                 onEnsureInitialLoad = viewModel::ensureDiscoverLoaded,
                 onRefreshRadio = viewModel::refreshPersonalRadio,
                 onRefreshAll = viewModel::refreshDiscoverAll,
+                onExploration = viewModel::setExploration,
+                onHide = viewModel::hideSuggestion,
+                onRestore = viewModel::restoreSuggestions,
                 onSelectCategory = viewModel::selectDiscoverCategory,
                 onOpenPlaylist = viewModel::openDiscoverPlaylist,
                 onClosePlaylistDetail = viewModel::closeDiscoverPlaylist,
@@ -792,7 +759,7 @@ private fun TabContentHost(
             onDownloadSelected = viewModel::downloadSelectedTracks,
             onDownloadCategoryGroup = viewModel::downloadCategoryGroup,
             onCompleteAlbum = viewModel::completeSearchAlbum,
-            onPlayTrack = viewModel::playFromList,
+            onPlayTrack = viewModel::playSearchResult,
             onDownloadTrack = { viewModel.downloadTrack(it) },
             onInspectTrack = viewModel::openTrackDetails,
             onOpenPlaylistImport = viewModel::openPlaylistImport,

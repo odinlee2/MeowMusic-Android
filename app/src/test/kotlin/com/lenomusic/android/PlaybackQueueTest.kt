@@ -10,6 +10,24 @@ import org.junit.Test
 class PlaybackQueueTest {
     private val songs = ('A'..'E').map { SongTrack(it.toString(), it.toString(), "Artist") }
 
+    @Test fun discoveryStartsAtTappedOccurrenceAndRetainsNeighborsAfterResolutionAndRestore() {
+        val items = listOf("A", "B", "A", "C").map {
+            com.lenomusic.engine.playlist.ImportTrackItem(it, "Artist", platform = "test", platformId = it)
+        }
+        val rows = com.lenomusic.android.playback.discoveryTracks(items)
+        assertNotEquals(rows[0].uniqueKey, rows[2].uniqueKey)
+        val order = PlaybackQueue(rows, 2).resolved(songs.first())
+        assertEquals(4, order.tracks.size)
+        assertNull(order.currentTrack!!.discoveryItem)
+        assertEquals("B", order.select(1).currentTrack!!.name)
+        assertEquals(3, order.next)
+        assertEquals(3, order.withMode(LoopMode.ONE).skipIndex())
+        val json = kotlinx.serialization.json.Json
+        val encoded = json.encodeToString(SongTrack.serializer(), order.tracks[3])
+        assertEquals(items.last(), json.decodeFromString(SongTrack.serializer(), encoded).discoveryItem)
+        assertEquals(0, order.select(3).resolved(songs[2]).next)
+    }
+
     @Test fun naturalAndManualAdvanceDifferAtBoundaries() {
         val last = PlaybackQueue(songs, songs.lastIndex, LoopMode.OFF)
         assertEquals(-1, last.next)

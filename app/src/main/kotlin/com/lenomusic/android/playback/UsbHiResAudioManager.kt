@@ -87,7 +87,7 @@ data class AudioPathSnapshot(
     companion object {
         fun formatKhz(hz: Int): String {
             if (hz <= 0) return "-- kHz"
-            return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format("%.1f kHz", hz / 1000.0)
+            return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format(java.util.Locale.ROOT, "%.1f kHz", hz / 1000.0)
         }
 
         fun percentToStreamIndex(percent: Int, maxIndex: Int): Int {

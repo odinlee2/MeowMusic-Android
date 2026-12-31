@@ -42,6 +42,7 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
     lateinit var usbHiResAudioManager: UsbHiResAudioManager
         private set
 
+    internal val discoveryMemory by lazy { com.lenomusic.android.data.DiscoveryMemory(getSharedPreferences("discovery_v1", MODE_PRIVATE)) }
     val listening by lazy { ListeningStore(this) }
     val listeningIO = Dispatchers.IO.limitedParallelism(1)
     val playbackReady = CompletableDeferred<Unit>()
@@ -121,7 +122,10 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
         playbackController = PlaybackController(
             context = this,
             http = httpClient,
-            lyricFetcher = repository.lyricFetcher
+            lyricFetcher = repository.lyricFetcher,
+            resolveDiscovery = { item ->
+                repository.resolveDiscoverTrack(item, settingsRepository.settingsFlow.first().enabledSources)
+            }
         ).apply {
             connect()
             onCheckpoint = { order, position ->
@@ -137,11 +141,19 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
                     database.recordTrackPlayEvent(track, incrementPlay = true)
                 }
             }
+            onTrackHalfway = { track -> recordListeningEvent { discoveryMemory.signal("half", track) } }
             onTrackCompleted = { track ->
-                recordListeningEvent { database.recordTrackPlayEvent(track, incrementCompleted = true) }
+                val repeat = state.value.loopMode == com.lenomusic.engine.model.LoopMode.ONE
+                recordListeningEvent {
+                    discoveryMemory.completed(track, repeat)
+                    database.recordTrackPlayEvent(track, incrementCompleted = true)
+                }
             }
             onTrackSkipped = { track ->
-                recordListeningEvent { database.recordTrackPlayEvent(track, incrementSkip = true) }
+                recordListeningEvent {
+                    discoveryMemory.skipped(track)
+                    database.recordTrackPlayEvent(track, incrementSkip = true)
+                }
             }
             onStreamTrackStarted = { track ->
                 appScope.launch {

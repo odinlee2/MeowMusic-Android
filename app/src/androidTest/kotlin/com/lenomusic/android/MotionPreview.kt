@@ -271,6 +271,7 @@ internal fun Instrumentation.previewTape(app: LenoMusicApp, host: MainActivity, 
     val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }.copy(style = AppStyle.WALKMAN)
     var skip = 0
     var lyrics = 0
+    var visible by mutableStateOf(true)
     runOnMainSync {
         val vm = androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java]
         host.setContent { LenoMusicTheme(style = cfg.style) { LenoMusicRoot(vm, cfg) } }
@@ -286,12 +287,18 @@ internal fun Instrumentation.previewTape(app: LenoMusicApp, host: MainActivity, 
         host.setContent {
             LenoMusicTheme(style = cfg.style) {
                 DeckPlayer(state, audio, LyricMode.ORIG, false, {}, {}, {}, { skip++ }, { skip-- }, {}, {},
-                    false, { lyrics++ }, {}, {}, {}, {}, {}, {}, {}, Modifier)
+                    false, { lyrics++ }, {}, {}, {}, {}, {}, {}, {}, Modifier, motionVisible = visible)
             }
         }
     }
     Thread.sleep(950)
     capture(host, "tape", 2, interval = 350)
+    runOnMainSync { visible = false }
+    Thread.sleep(300)
+    capture(host, "tapestill", 2, interval = 350)
+    runOnMainSync { visible = true }
+    Thread.sleep(300)
+    capture(host, "taperesume", 2, interval = 350)
     touch(host, .50f, .36f)
     swipe(host)
     check(lyrics == 1 && skip == 1) { "lyrics=$lyrics skip=$skip" }
@@ -307,4 +314,246 @@ internal fun Instrumentation.previewTape(app: LenoMusicApp, host: MainActivity, 
     }
     Thread.sleep(1000)
     capture(wide, "tapewall", 1)
+}
+
+internal fun Instrumentation.previewTablet(app: LenoMusicApp, portrait: MainActivity, current: () -> MainActivity) {
+    val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }
+    val albums = listOf("暮色航线", "蓝调时刻", "城市散步", "海风日记", "山间来信", "四月晴")
+    val tracks = albums.mapIndexed { i, title ->
+        com.lenomusic.engine.model.SongTrack("preview" + i, title, "喵喵音乐", album = title,
+            durationSec = 230, ext = "flac", localPath = "/preview/" + i + ".flac")
+    }
+    val sample = PlaybackUiState(PlaybackQueue(tracks, 0), isPlaying = true, durationMs = 230000, positionMs = 90000)
+    var style by mutableStateOf(AppStyle.MODERN)
+    var loaded by mutableStateOf(false)
+    fun show(host: MainActivity) = runOnMainSync {
+        val vm = androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java]
+        host.setContent {
+            LenoMusicTheme(style = style) {
+                LenoMusicRoot(vm, cfg.copy(style = style), playback = if (loaded) sample else PlaybackUiState(),
+                    localTracks = if (loaded) tracks else emptyList())
+            }
+        }
+    }
+    show(portrait)
+    Thread.sleep(1000)
+    capture(portrait, "padempty", 1)
+    runOnMainSync { loaded = true }
+    Thread.sleep(800)
+    capture(portrait, "padportrait", 1)
+    runOnMainSync { portrait.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+    Thread.sleep(1500)
+    val wide = current()
+    show(wide)
+    for (skin in AppStyle.entries) {
+        runOnMainSync { style = skin }
+        Thread.sleep(800)
+        capture(wide, "pad" + skin.key, 1)
+    }
+    if (wide.window.decorView.width > wide.window.decorView.height) {
+        touch(wide, .04f, .70f)
+        Thread.sleep(500)
+        capture(wide, "padfold", 1)
+        touch(wide, .04f, .70f)
+        Thread.sleep(450)
+        capture(wide, "padrestore", 1)
+    }
+}
+
+internal fun Instrumentation.previewDiscovery(host: MainActivity) {
+    val scratch = host.getSharedPreferences("discovery_smoke_test", android.content.Context.MODE_PRIVATE)
+    try {
+        val memory = com.lenomusic.android.data.DiscoveryMemory(scratch)
+        val track = com.lenomusic.engine.model.SongTrack("test", "新歌", "示例")
+        val key = com.lenomusic.engine.discovery.songKey(track.name, track.artist)
+        memory.hide("song", key)
+        memory.hide("list", "42")
+        check(key in memory.plan("song").blocked && "42" in memory.plan("list").blocked)
+        memory.restoreHidden()
+        check(memory.plan("song").blocked.isEmpty() && memory.plan("list").blocked.isEmpty())
+        memory.skipped(track)
+        check(key !in memory.plan("song").blocked)
+        memory.skipped(track)
+        check(key in memory.plan("song").blocked)
+        memory.completed(track, false)
+        check(key !in memory.plan("song").blocked && key in memory.plan("song").recent)
+        memory.mode = com.lenomusic.engine.discovery.Exploration.BOLD
+        check(com.lenomusic.android.data.DiscoveryMemory(scratch).mode == memory.mode)
+    } finally {
+        host.deleteSharedPreferences("discovery_smoke_test")
+    }
+    lateinit var vm: AppViewModel
+    runOnMainSync {
+        vm = androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java]
+        vm.selectTab(com.lenomusic.android.ui.state.RootTab.DISCOVER)
+    }
+    var previous = List(3) { emptySet<String>() }
+    repeat(4) { round ->
+        if (round > 0) runOnMainSync { vm.refreshDiscoverAll() }
+        Thread.sleep(900)
+        val state = runBlocking {
+            withTimeout(75000) {
+                vm.discoverState.first { it.initialized && !it.loadingCategory && !it.loadingRadio && !it.loadingForYou }
+            }
+        }
+        val keys = listOf(
+            state.radioTracks.map { com.lenomusic.engine.discovery.songKey(it.track.name, it.track.artist) },
+            state.forYouPlaylists.map { it.id },
+            state.categoryPlaylists.map { it.id }
+        )
+        check(keys.all { it.size == it.distinct().size })
+        check(keys[1].intersect(keys[2].toSet()).isEmpty())
+        sendStatus(1, Bundle().apply {
+            putString("round", round.toString() + " sizes=" + keys.map { it.size } +
+                " repeats=" + keys.mapIndexed { i, ids -> ids.intersect(previous[i]).size })
+        })
+        previous = keys.map { it.toSet() }
+        Thread.sleep(700)
+        capture(host, "discovery" + round, 1)
+    }
+}
+
+internal fun Instrumentation.previewAlbumCheck(app: LenoMusicApp, host: MainActivity) {
+    val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }
+    val fixture = listOf("双刀", "晴天", "以父之名").mapIndexed { i, title ->
+        com.lenomusic.engine.model.SongTrack("demo$i", title, "周杰伦", album = "叶惠美",
+            localPath = "/preview/$i.flac", trackNumber = i + 1, ext = "flac")
+    }
+    val key = TrackClassifier.albumKey(fixture.first())
+    val scratch = host.getSharedPreferences("album_smoke", android.content.Context.MODE_PRIVATE)
+    try {
+        fun shelf() = com.lenomusic.android.data.AlbumShelf(scratch, app.repository.http)
+        val report = runBlocking { shelf().lookup(fixture, cfg.enabledSources) }.first()
+        check(report.found == 3 && report.catalog.size == 11)
+        shelf().save(key, report)
+        fun order() = TrackClassifier.groupByAlbum(shelf().project(fixture)).single().tracks
+        check(order().map { it.trackNumber } == listOf(1, 3, 11))
+        shelf().pin(key, fixture.take(2))
+        check(order().map { it.name } == fixture.map { it.name })
+        shelf().pin(key, null)
+        check(order().first().name == "以父之名")
+        sendStatus(1, Bundle().apply { putString("catalog", report.catalog.first().source.name + " 3/11 lock OK") })
+        val actual = app.repository.localTracksFlow.value.filter { TrackClassifier.albumKey(it) == key }
+        val tracks = actual.ifEmpty { order() }
+        val checked = runBlocking { app.repository.checkAlbum(tracks, true) }
+        check(checked != null)
+        sendStatus(1, Bundle().apply { putString("local", "files=" + actual.size + " matched=" + checked.found) })
+        runOnMainSync {
+            val vm = androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java]
+            vm.navigateLibrary(com.lenomusic.android.ui.state.LibraryRoute.AlbumDetail(key))
+            host.setContent {
+                LenoMusicTheme(style = cfg.style) {
+                    LenoMusicRoot(vm, cfg, playback = PlaybackUiState(),
+                        localTracks = if (actual.isEmpty()) tracks else app.repository.localTracksFlow.collectAsState().value)
+                }
+            }
+        }
+        Thread.sleep(1800)
+        capture(host, "albumcheck", 1)
+        // Xiaomi 14 portrait fixture. Only send events to this activity's window.
+        if (android.os.Build.VERSION.SDK_INT >= 29 && host.window.decorView.width == 1200 && host.window.decorView.height == 2670) {
+            fun windows() = android.view.inspector.WindowInspector.getGlobalWindowViews().size
+            val before = windows()
+            for (x in listOf(.23f, .79f)) {
+                touch(host, x, .49f)
+                Thread.sleep(750)
+                check(windows() > before)
+                runOnMainSync {
+                    val dialog = android.view.inspector.WindowInspector.getGlobalWindowViews().last { it.hasWindowFocus() }
+                    check(dialog !== host.window.decorView)
+                    val callback = (dialog.layoutParams as android.view.WindowManager.LayoutParams)
+                    check(callback.type == android.view.WindowManager.LayoutParams.TYPE_APPLICATION)
+                    val content = dialog.findViewById<android.view.ViewGroup>(android.R.id.content)
+                    val provider = content.getChildAt(0) as androidx.compose.ui.window.DialogWindowProvider
+                    (provider.window.callback as android.app.Dialog).onBackPressed()
+                }
+                Thread.sleep(700)
+                check(windows() == before)
+            }
+            sendStatus(1, Bundle().apply { putString("dialogs", "ok") })
+        }
+        verifyDiscoveryQueue(app)
+    } finally {
+        host.deleteSharedPreferences("album_smoke")
+    }
+}
+
+internal fun Instrumentation.previewDaylight(app: LenoMusicApp, host: MainActivity, current: () -> MainActivity) {
+    val tracks = runBlocking { withTimeout(7000) { app.repository.localTracksFlow.first { it.isNotEmpty() } } }
+    val albums = TrackClassifier.groupByAlbum(tracks.filter { it.playlistName.isBlank() })
+    val sample = albums.firstOrNull { it.title == "叶惠美" } ?: albums.first()
+    val i = sample.tracks.indexOfFirst { it.name == "晴天" }.coerceAtLeast(0)
+    val state = PlaybackUiState(PlaybackQueue(sample.tracks, i), isPlaying = true, durationMs = 269000, positionMs = 89000)
+    val audio = app.usbHiResAudioManager.snapshot.value
+    var playing by mutableStateOf(true)
+    var night by mutableStateOf(false)
+    var skip = 0
+    var lyrics by mutableStateOf(false)
+    val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }.copy(style = AppStyle.DAYLIGHT)
+    runOnMainSync {
+        val vm = androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java]
+        host.setContent { LenoMusicTheme(false, cfg.style) { LenoMusicRoot(vm, cfg) } }
+    }
+    Thread.sleep(1200)
+    capture(host, "cdlib", 1)
+    runOnMainSync { androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java].openSettings() }
+    Thread.sleep(850)
+    capture(host, "cdsettings", 1)
+    runOnMainSync {
+        host.setContent {
+            LenoMusicTheme(night, cfg.style) {
+                DeckPlayer(state.copy(isPlaying = playing), audio, LyricMode.ORIG, false, {}, {}, { playing = !playing },
+                    { skip++ }, { skip-- }, {}, {}, lyrics, { lyrics = !lyrics }, {}, {}, {}, {}, {}, {}, {}, Modifier)
+            }
+        }
+    }
+    Thread.sleep(1100)
+    capture(host, "cd", 2, interval = 400)
+    touch(host, .50f, .34f)
+    Thread.sleep(700)
+    capture(host, "cdprint", 1)
+    touch(host, .50f, .34f)
+    swipe(host)
+    runOnMainSync { night = true }
+    Thread.sleep(600)
+    capture(host, "cdnight", 1)
+    val start = SystemClock.uptimeMillis()
+    send(host, start, .5f, .62f, MotionEvent.ACTION_DOWN)
+    repeat(10) {
+        Thread.sleep(16)
+        send(host, start, .5f, .62f + it * .009f, MotionEvent.ACTION_MOVE)
+    }
+    send(host, start, .5f, .71f, MotionEvent.ACTION_UP)
+    Thread.sleep(1400)
+    capture(host, "cdpause", 2, interval = 300)
+    touch(host, .50f, .75f)
+    Thread.sleep(300)
+    capture(host, "cdlyrics", 1)
+    check(!playing && skip == 1 && lyrics) { "playing=$playing skip=$skip lyrics=$lyrics" }
+    sendStatus(1, Bundle().apply { putString("gestures", "cord, swipe and lyrics OK") })
+    runOnMainSync { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+    Thread.sleep(1500)
+    val wide = current()
+    runOnMainSync {
+        wide.setContent {
+            LenoMusicTheme(false, cfg.style) {
+                AlbumWall(albums, state.currentTrack, false, {}, { _, _ -> }, {}, {}, {}, {})
+            }
+        }
+    }
+    Thread.sleep(1100)
+    capture(wide, "cdwall", 1)
+    touch(wide, .5f, .48f)
+    Thread.sleep(900)
+    capture(wide, "cdwallback", 1)
+    runOnMainSync {
+        wide.setContent {
+            LenoMusicTheme(false, cfg.style) {
+                DeckPlayer(state, audio, LyricMode.ORIG, false, {}, {}, {}, {}, {}, {}, {}, false, {},
+                    {}, {}, {}, {}, {}, {}, {}, Modifier)
+            }
+        }
+    }
+    Thread.sleep(600)
+    capture(wide, "cdwide", 1)
 }

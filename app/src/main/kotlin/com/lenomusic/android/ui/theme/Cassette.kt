@@ -22,7 +22,7 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.zIndex
-import android.animation.ValueAnimator
+import kotlinx.coroutines.delay
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.lenomusic.engine.model.SongTrack
@@ -35,7 +35,7 @@ private val stripe = Color(0xFFF56524)
 private val bezel = Brush.verticalGradient(listOf(Color(0xFF070B11), Color(0xFF20354C), Color(0xFF7893AD)))
 
 @Composable
-internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean) {
+internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean, motionVisible: Boolean) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val tall = maxHeight >= 335.dp && maxWidth >= 285.dp
         val width = minOf(maxWidth * .92f, (maxHeight - if (tall) 110.dp else 6.dp).coerceAtLeast(1.dp) * 1.51f, 480.dp)
@@ -51,7 +51,7 @@ internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean) {
             Box(Modifier.fillMaxWidth().aspectRatio(1.51f).background(bezel, RoundedCornerShape(13.dp))
                 .padding(3.dp).background(Color(0xFF05090D), RoundedCornerShape(10.dp)).padding(6.dp),
                 contentAlignment = Alignment.Center) {
-                Cassette(track, progress.coerceIn(0f, 1f), playing)
+                Cassette(track, progress.coerceIn(0f, 1f), playing && motionVisible && motionAllowed())
             }
             if (tall) Row(Modifier.fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically) {
                 Canvas(Modifier.size(16.dp)) {
@@ -77,7 +77,7 @@ internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean) {
 
 @Composable
 internal fun TapePreview() {
-    Box(Modifier.fillMaxWidth().padding(bottom = 15.dp).tapeMetal().padding(3.dp)) {
+    Box(Modifier.widthIn(max = 100.dp).fillMaxWidth().padding(bottom = 15.dp).tapeMetal().padding(3.dp)) {
         Cassette(null, .38f, false)
     }
 }
@@ -114,8 +114,25 @@ private fun Cassette(track: SongTrack?, progress: Float, playing: Boolean) {
                 }
             }
         }
-        Reel(unit, 105, 1f - progress, playing)
-        Reel(unit, 255, progress, playing)
+        // Both layers share one clock. Keep the last angles when the deck is obscured.
+        val left = remember { mutableFloatStateOf(0f) }
+        val right = remember { mutableFloatStateOf(0f) }
+        val position by rememberUpdatedState(progress)
+        LaunchedEffect(playing) {
+            if (!playing) return@LaunchedEffect
+            var last = withFrameMillis { it }
+            while (true) {
+                delay(26L)
+                withFrameMillis { now ->
+                    val elapsed = now - last
+                    left.floatValue = advanceReel(left.floatValue, elapsed, 1f - position)
+                    right.floatValue = advanceReel(right.floatValue, elapsed, position)
+                    last = now
+                }
+            }
+        }
+        Reel(unit, 105, left)
+        Reel(unit, 255, right)
         Canvas(Modifier.matchParentSize()) {
             drawRect(Brush.linearGradient(0f to Color(0x28FFFFFF), .34f to Color(0x08FFFFFF),
                 .342f to Color.Transparent, .65f to Color.Transparent, .652f to Color(0x11FFFFFF), 1f to Color.Transparent))
@@ -123,7 +140,11 @@ private fun Cassette(track: SongTrack?, progress: Float, playing: Boolean) {
     }
 }
 
-// Tape cross-sectional area, rather than radius, follows elapsed time.
+// Limit catch-up after a missed frame so a stall cannot send a hub jumping forward.
+internal fun advanceReel(angle: Float, elapsedMs: Long, fill: Float): Float =
+    (angle + elapsedMs.coerceIn(0L, 80L) * 5.4f / radius(fill)) % 360f
+
+// Tape cross-sectional area follows elapsed time.
 private fun radius(fraction: Float) = sqrt(27f * 27f + (66f * 66f - 27f * 27f) * fraction)
 
 private fun DrawScope.drawShell(progress: Float) {
@@ -175,19 +196,7 @@ private fun DrawScope.drawShell(progress: Float) {
 }
 
 @Composable
-private fun Reel(unit: Dp, x: Int, fill: Float, playing: Boolean) {
-    val angle = remember { mutableFloatStateOf(0f) }
-    val speed by rememberUpdatedState(5.4f / radius(fill))
-    LaunchedEffect(playing) {
-        if (!playing || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
-        var last = withFrameMillis { it }
-        while (true) {
-            withFrameMillis { now ->
-                angle.floatValue = (angle.floatValue + (now - last).coerceAtMost(80) * speed) % 360f
-                last = now
-            }
-        }
-    }
+private fun Reel(unit: Dp, x: Int, angle: FloatState) {
     Canvas(Modifier.offset(unit * (x - 24), unit * 88).size(unit * 48)
         .graphicsLayer { rotationZ = angle.floatValue }) {
         val r = size.minDimension / 2

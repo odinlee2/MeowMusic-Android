@@ -24,7 +24,15 @@ import com.lenomusic.engine.discovery.DiscoveryEngine
 import com.lenomusic.engine.discovery.RadioTrackItem
 import com.lenomusic.engine.discovery.TasteSeed
 import com.lenomusic.engine.library.LibraryAudioItem
-import com.lenomusic.engine.matching.TrackMatchScorer
+import com.lenomusic.engine.discovery.Exploration
+import com.lenomusic.engine.discovery.Lane
+import com.lenomusic.engine.discovery.Suggestion
+import com.lenomusic.engine.discovery.songKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalTime
 import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadTaskItem
@@ -70,6 +78,10 @@ data class LocalSmartMix(
 
 data class DiscoverUiState(
     val initialized: Boolean = false,
+    val exploration: Exploration = Exploration.BALANCED,
+    val mixRevision: Int = 0,
+    val hiddenCount: Int = 0,
+    val radioNotice: String = "",
     val loadingRadio: Boolean = false,
     val radioTracks: List<RadioTrackItem> = emptyList(),
     val loadingForYou: Boolean = false,
@@ -188,7 +200,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val favorites: StateFlow<Set<String>> = database.favoritesFlow
     val playStats: StateFlow<List<PlayStatEntry>> = database.playStatsFlow
 
-    private val _discoverState = MutableStateFlow(DiscoverUiState())
+    private val memory = app.discoveryMemory
+    private var discoveryDate: LocalDate? = null
+    private val _discoverState = MutableStateFlow(DiscoverUiState(exploration = memory.mode,
+        hiddenCount = memory.active("hide:").size))
     val discoverState: StateFlow<DiscoverUiState> = _discoverState.asStateFlow()
 
     private val _activeTab = MutableStateFlow(RootTab.LIBRARY)
@@ -292,6 +307,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (tracks.isEmpty()) return emptyList()
         val statByKey = stats.associateBy { it.uniqueKey }
         val mixes = mutableListOf<LocalSmartMix>()
+        val fresh = tracks.filter { it.uniqueKey !in statByKey }.shuffled().take(20)
+        if (fresh.isNotEmpty()) mixes += LocalSmartMix("unheard", "还没听过", "从曲库里找新歌", fresh)
 
         // 1. Heavy Rotation (most played & completed)
         val heavy = tracks
@@ -307,7 +324,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         // 2. Rediscover (tracks not played recently or never played)
         val rediscover = tracks
-            .sortedBy { statByKey[it.uniqueKey]?.lastPlayedMs ?: 0L }
+            .filter { it.uniqueKey in statByKey && System.currentTimeMillis() - statByKey.getValue(it.uniqueKey).lastPlayedMs >= 7 * 86_400_000L }
+            .sortedBy { statByKey[it.uniqueKey]?.lastPlayedMs }
             .take(30)
             .shuffled()
             .take(20)
@@ -318,7 +336,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // 3. Lossless Gems
         val lossless = tracks.filter { it.isLossless }.shuffled().take(25)
         if (lossless.isNotEmpty()) {
-            mixes += LocalSmartMix("lossless", "无损精选", "FLAC 母带直出", lossless)
+            mixes += LocalSmartMix("lossless", "无损精选", "从本地无损曲目中挑选", lossless)
         }
 
         // 4. Late-Night Instrumental
@@ -328,7 +346,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (inst.isNotEmpty()) {
             mixes += LocalSmartMix("instrumental", "深夜器乐", "纯音乐与后摇氛围", inst)
         }
-        return mixes
+        val artist = extractTopArtists(tracks, stats, favorites.value).take(5).randomOrNull()
+        if (artist != null) {
+            val songs = tracks.filter { artist in TrackClassifier.splitArtists(it.artist) }
+            if (songs.size >= 3) mixes += LocalSmartMix("artist", "重听 $artist", "来自你的资料库", songs.shuffled().take(20))
+        }
+        return mixes.shuffled().sortedByDescending { it.id == "instrumental" && LocalTime.now().hour !in 6..21 }
     }
 
     private fun extractTopArtists(
@@ -338,7 +361,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ): List<String> {
         val scoreMap = LinkedHashMap<String, Int>()
         for (st in stats) {
-            val w = (st.completedCount * 3 + st.playCount - st.skipCount).coerceAtLeast(1)
+            val w = (st.completedCount * 4 + st.playCount - st.skipCount * 3).coerceAtLeast(0)
+            if (w == 0) continue
             TrackClassifier.splitArtists(st.artist).forEach { a ->
                 if (a.isNotBlank() && a != "本地曲目" && a != "未知艺人") {
                     scoreMap[a] = (scoreMap[a] ?: 0) + w
@@ -360,24 +384,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val tracks = localTracks.value
         val stats = playStats.value
         val favs = favorites.value
-        val statByKey = stats.associateBy { it.uniqueKey }
+        val half = memory.active("half:")
+        val loop = memory.active("loop:")
+        val search = memory.active("search:")
+        val downloaded = downloadHistory.value.mapTo(HashSet()) { it.uniqueKey }
+        val blocked = memory.plan("song").blocked
+        val now = System.currentTimeMillis()
         val seeds = mutableListOf<TasteSeed>()
         val excludeKeys = HashSet<String>()
 
-        fun normKey(t: String, a: String): String {
-            val ct = TrackMatchScorer.coreTitle(t)
-            val ca = TrackMatchScorer.artistTokens(a).firstOrNull().orEmpty()
-            return "$ct|$ca"
-        }
-
         // Strongly weight high-completion / favorite played songs
         for (st in stats) {
-            val k = normKey(st.title, st.artist)
-            if (st.skipCount >= 2 && st.completedCount == 0) {
+            val k = songKey(st.title, st.artist)
+            val age = (now - st.lastPlayedMs).coerceAtLeast(0L) / 86_400_000L
+            if (k in blocked || (st.skipCount >= 2 && st.completedCount == 0 && age < 14)) {
                 excludeKeys += k
                 continue
             }
-            val w = (st.completedCount * 4 + st.playCount * 2 + if (st.uniqueKey in favs) 6 else 0)
+            val events = (st.completedCount * 4 + st.playCount - st.skipCount * 3).coerceAtLeast(0)
+            val w = events.coerceAtMost(80) / (1 + age / 30).toInt() +
+                (if (st.uniqueKey in favs) 10 else 0) + (if (st.uniqueKey in downloaded) 8 else 0) +
+                (if (k in half) 2 else 0) + (if (k in loop) 7 else 0) + (if (k in search) 6 else 0)
+            if (w <= 0) continue
             seeds += TasteSeed(
                 title = st.title,
                 artist = st.artist,
@@ -387,11 +415,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         // Add local library tracks as seeds & exclude already-owned tracks from new radio discovery
+        val known = stats.mapTo(HashSet()) { songKey(it.title, it.artist) }
         for (t in tracks) {
-            excludeKeys += normKey(t.name, t.artist)
-            val isFav = t.uniqueKey in favs
-            val st = statByKey[t.uniqueKey]
-            val w = (if (isFav) 8 else 3) + (st?.completedCount ?: 0) * 3
+            val key = songKey(t.name, t.artist)
+            excludeKeys += key
+            if (key in blocked || key in known) continue
+            val w = (if (t.uniqueKey in favs) 10 else 1) + (if (t.uniqueKey in downloaded) 8 else 0)
             seeds += TasteSeed(
                 title = t.name,
                 artist = t.artist,
@@ -401,36 +430,90 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val topArtists = extractTopArtists(tracks, stats, favs)
+        val topArtists = seeds.flatMap { seed -> TrackClassifier.splitArtists(seed.artist).map { it to seed.weight } }
+            .groupBy({ it.first }, { it.second }).entries.sortedByDescending { (_, songs) ->
+            songs.sortedDescending().take(5).sum()
+        }.map { it.key }.filter { it.isNotBlank() && it != "未知艺人" }.take(12)
         return Triple(seeds, topArtists, excludeKeys)
     }
 
     fun ensureDiscoverLoaded() {
         val cur = _discoverState.value
-        if (cur.initialized) return
+        if (cur.initialized && discoveryDate == LocalDate.now()) return
         _discoverState.update { it.copy(initialized = true) }
         refreshDiscoverAll()
     }
 
     fun refreshDiscoverAll() {
+        discoveryDate = LocalDate.now()
+        _discoverState.update { it.copy(mixRevision = it.mixRevision + 1) }
         refreshPersonalRadio()
         refreshForYouPlaylists()
         selectDiscoverCategory(_discoverState.value.selectedCategory, forceRefresh = true)
     }
 
+    fun setExploration(mode: Exploration) {
+        if (memory.mode == mode) return
+        memory.mode = mode
+        _discoverState.update { it.copy(exploration = mode) }
+        refreshDiscoverAll()
+    }
+
+    fun hideSuggestion(song: SongTrack?, card: DiscoverPlaylistCard?) {
+        if (song != null) memory.hide("song", songKey(song.name, song.artist))
+        if (card != null) memory.hide("list", card.id)
+        _discoverState.update { state ->
+            state.copy(
+                hiddenCount = memory.active("hide:").size,
+                radioTracks = state.radioTracks.filterNot { it.track == song },
+                forYouPlaylists = state.forYouPlaylists.filterNot { it.id == card?.id },
+                categoryPlaylists = state.categoryPlaylists.filterNot { it.id == card?.id }
+            )
+        }
+        _snackbarMessages.tryEmit("已隐藏 90 天，可在探索度中恢复")
+    }
+
+    fun restoreSuggestions() {
+        memory.restoreHidden()
+        _discoverState.update { it.copy(hiddenCount = 0) }
+        refreshDiscoverAll()
+    }
+
+    fun playSearchResult(tracks: List<SongTrack>, index: Int) {
+        tracks.getOrNull(index)?.let { memory.signal("search", it) }
+        playFromList(tracks, index)
+    }
+
+    private suspend fun <T> loadSuggestions(load: suspend () -> List<T>): List<T> = try {
+        withContext(Dispatchers.IO) { load() }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        emptyList()
+    }
+
     fun refreshPersonalRadio() {
         radioJob?.cancel()
         radioJob = viewModelScope.launch {
-            _discoverState.update { it.copy(loadingRadio = true) }
-            val (seeds, topArtists, excludeKeys) = extractTasteSeeds()
-            val radio = repository.fetchPersonalRadio(
-                seeds = seeds,
-                topArtists = topArtists,
-                excludeKeys = excludeKeys,
-                enabledSources = settings.value.enabledSources,
-                targetCount = 12
-            )
-            _discoverState.update { it.copy(loadingRadio = false, radioTracks = radio) }
+            _discoverState.update { it.copy(loadingRadio = true, radioNotice = "") }
+            val radio = loadSuggestions {
+                val (seeds, topArtists, excluded) = extractTasteSeeds()
+                val previous = _discoverState.value.radioTracks.mapTo(HashSet()) { songKey(it.track.name, it.track.artist) }
+                repository.fetchPersonalRadio(seeds, topArtists, excluded, settings.value.enabledSources,
+                    memory.plan("song").copy(previous = previous))
+            }
+            ensureActive()
+            val blocked = memory.plan("song").blocked
+            val next = radio.filterNot { songKey(it.track.name, it.track.artist) in blocked }
+            memory.rememberBatch("song", next.map { songKey(it.track.name, it.track.artist) })
+            _discoverState.update { state ->
+                state.copy(loadingRadio = false, radioTracks = next.ifEmpty { state.radioTracks },
+                    radioNotice = when {
+                        next.isNotEmpty() -> ""
+                        state.radioTracks.isEmpty() -> "暂时没有可播放的新歌，点换一批重试"
+                        else -> "暂时没有新结果，保留上一组"
+                    })
+            }
         }
     }
 
@@ -438,26 +521,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         forYouJob?.cancel()
         forYouJob = viewModelScope.launch {
             _discoverState.update { it.copy(loadingForYou = true) }
-            val (seeds, topArtists, _) = extractTasteSeeds()
-            val cards = repository.fetchForYouPlaylists(topArtists, seeds)
-            _discoverState.update { it.copy(loadingForYou = false, forYouPlaylists = cards) }
+            val cards = loadSuggestions {
+                val (seeds, artists, _) = extractTasteSeeds()
+                val previous = _discoverState.value.forYouPlaylists.mapTo(HashSet()) { it.id }
+                repository.fetchForYouPlaylists(artists, seeds, memory.plan("list").copy(previous = previous))
+            }
+            ensureActive()
+            val hidden = memory.active("hide:list")
+            val fresh = cards.filterNot { it.id in hidden }
+            memory.rememberBatch("list", fresh.map { it.id })
+            _discoverState.update { state ->
+                val ids = fresh.mapTo(HashSet()) { it.id }
+                state.copy(loadingForYou = false, forYouPlaylists = fresh.ifEmpty { state.forYouPlaylists },
+                    categoryPlaylists = state.categoryPlaylists.filterNot { it.id in ids })
+            }
         }
     }
 
     fun selectDiscoverCategory(category: String, forceRefresh: Boolean = false) {
         val cur = _discoverState.value
-        if (!forceRefresh && cur.selectedCategory == category && cur.categoryPlaylists.isNotEmpty()) return
+        if (!forceRefresh && cur.selectedCategory == category && cur.loadingCategory) return
         categoryJob?.cancel()
         categoryJob = viewModelScope.launch {
             _discoverState.update {
-                it.copy(
-                    selectedCategory = category,
-                    loadingCategory = true,
-                    categoryPlaylists = if (cur.selectedCategory == category) cur.categoryPlaylists else emptyList()
-                )
+                it.copy(selectedCategory = category, loadingCategory = true,
+                    categoryPlaylists = if (cur.selectedCategory == category) cur.categoryPlaylists else emptyList())
             }
-            val cards = repository.fetchCategoryPlaylists(category)
-            _discoverState.update { it.copy(loadingCategory = false, categoryPlaylists = cards) }
+            val cards = loadSuggestions { repository.fetchCategoryPlaylists(category) }
+            ensureActive()
+            val plan = memory.plan("list")
+            val other = _discoverState.value.forYouPlaylists.map { it.id }
+            val previous = cur.categoryPlaylists.mapTo(HashSet()) { it.id }
+            val picked = plan.copy(blocked = plan.blocked + other, previous = previous).pick(
+                cards.map { Suggestion(it, Lane.EXPLORE, it.id, it.creator) }, 18)
+            memory.rememberBatch("list", picked.map { it.id })
+            _discoverState.update { it.copy(loadingCategory = false,
+                categoryPlaylists = picked.ifEmpty { it.categoryPlaylists }) }
         }
     }
 
@@ -510,18 +609,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         playFromList(mix.tracks, 0)
     }
 
-    fun playDiscoverItem(item: ImportTrackItem) {
-        val itemKey = "${item.platform}:${item.platformId}:${item.title}"
-        viewModelScope.launch {
-            _discoverState.update { it.copy(resolvingItemKey = itemKey) }
-            val resolved = repository.resolveDiscoverTrack(item, settings.value.enabledSources)
-            _discoverState.update { if (it.resolvingItemKey == itemKey) it.copy(resolvingItemKey = null) else it }
-            if (resolved != null) {
-                playFromList(listOf(resolved), 0)
-            } else {
-                _snackbarMessages.tryEmit("暂未在已启用音源中找到《${item.title}》的可播直链")
-            }
-        }
+    fun playDiscoverItem(items: List<ImportTrackItem>, index: Int) {
+        if (index !in items.indices) return
+        playFromList(com.lenomusic.android.playback.discoveryTracks(items), index)
     }
 
     fun downloadDiscoverItem(item: ImportTrackItem) {
@@ -600,12 +690,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    suspend fun inspectAlbum(tracks: List<SongTrack>, force: Boolean) = repository.checkAlbum(tracks, force)
+
+    fun lockAlbum(key: String, order: List<SongTrack>?) {
+        viewModelScope.launch {
+            repository.setAlbumLock(key, order)
+            _snackbarMessages.tryEmit(if (order == null) "已恢复自动曲序" else "已锁定曲序，新曲目追加到末尾")
+        }
+    }
+
+    private val _filling = MutableStateFlow<Set<String>>(emptySet())
+    val fillingAlbums = _filling.asStateFlow()
+
+    fun fillAlbum(key: String, rows: List<SongTrack>) {
+        if (rows.isEmpty() || key in _filling.value) return
+        _filling.update { it + key }
+        viewModelScope.launch {
+            try {
+                val result = repository.fillAlbum(key, rows)
+                val unavailable = rows.size - result.enqueuedCount - result.skippedDuplicateCount
+                val summary = buildString {
+                    append("加入下载 ").append(result.enqueuedCount).append(" 首")
+                    if (result.skippedDuplicateCount > 0) append("，已跳过重复 ").append(result.skippedDuplicateCount).append(" 首")
+                    if (unavailable > 0) append("，未匹配或已入库 ").append(unavailable).append(" 首")
+                }
+                _snackbarMessages.tryEmit(summary)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _snackbarMessages.tryEmit("补全未完成，请检查下载列表后重试")
+            } finally {
+                _filling.update { it - key }
+            }
+        }
+    }
+
     fun resolveOpenAlbum(tracks: List<SongTrack>) = repository.resolveOpenAlbum(tracks)
 
     fun jumpToAlbumOf(track: SongTrack) {
-        val albKey = TrackClassifier.normalizeAlbumKeyTitle(track.album)
-        val primaryArtist = TrackClassifier.splitArtists(track.artist).first()
-        val key = "$albKey|${primaryArtist.lowercase()}"
+        val key = TrackClassifier.albumKey(track)
         _showNowPlaying.value = false
         navigateLibrary(LibraryRoute.AlbumDetail(key))
     }

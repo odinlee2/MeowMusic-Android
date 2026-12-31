@@ -16,6 +16,7 @@ import com.lenomusic.engine.dedupe.DownloadDeduper
 import com.lenomusic.engine.dedupe.HistoryDedupeIndex
 import com.lenomusic.engine.discovery.DiscoverPlaylistCard
 import com.lenomusic.engine.discovery.DiscoveryEngine
+import com.lenomusic.engine.discovery.DiscoveryPlan
 import com.lenomusic.engine.discovery.RadioTrackItem
 import com.lenomusic.engine.discovery.TasteSeed
 import com.lenomusic.engine.download.RangeDownloadEngine
@@ -27,6 +28,8 @@ import com.lenomusic.engine.library.LibraryMaintenanceEngine
 import com.lenomusic.engine.library.UpgradeResult
 import com.lenomusic.engine.lyric.LyricFetcher
 import com.lenomusic.engine.model.AlbumOrder
+import com.lenomusic.engine.model.AlbumCatalog
+import com.lenomusic.engine.model.AlbumReport
 import com.lenomusic.engine.model.DownloadFolderMode
 import com.lenomusic.engine.model.DownloadOptions
 import com.lenomusic.engine.model.DownloadStatus
@@ -189,6 +192,8 @@ class MusicRepository(
 
     private val migrationLock = Mutex()
     private val scanLock = Mutex()
+    private val shelf by lazy { AlbumShelf(context.getSharedPreferences("album_shelf", Context.MODE_PRIVATE), http) }
+    private var indexedTracks: List<SongTrack> = emptyList()
     private val albumOrders by lazy { AlbumOrderCache(context, http) }
     private val libraryIndex by lazy { LibraryIndex(database.loadLibraryIndex()) }
 
@@ -310,10 +315,44 @@ class MusicRepository(
         }
     }
 
+    private fun publishShelf() {
+        _localTracks.value = shelf.project(albumOrders.cached(indexedTracks))
+    }
+
     fun resolveOpenAlbum(tracks: List<SongTrack>) {
-        scope.launch {
-            albumOrders.lookup(tracks, settings.settingsFlow.first().enabledSources, ::publishOrder)
+        scope.launch { checkAlbum(tracks, false) }
+    }
+
+    suspend fun checkAlbum(tracks: List<SongTrack>, force: Boolean): AlbumReport? = withContext(Dispatchers.IO) {
+        val first = tracks.firstOrNull() ?: return@withContext null
+        val key = TrackClassifier.albumKey(first)
+        if (!force) AlbumCatalog.trusted(tracks, shelf.catalog(key))?.let { return@withContext it }
+        val candidates = shelf.lookup(tracks, settings.settingsFlow.first().enabledSources)
+        val best = candidates.firstOrNull() ?: return@withContext null
+        scanLock.withLock {
+            shelf.save(key, best)
+            publishShelf()
         }
+        best
+    }
+
+    suspend fun setAlbumLock(key: String, order: List<SongTrack>?) = withContext(Dispatchers.IO) {
+        scanLock.withLock {
+            shelf.pin(key, order)
+            publishShelf()
+        }
+    }
+
+    suspend fun fillAlbum(key: String, requested: List<SongTrack>): BatchEnqueueReport = withContext(Dispatchers.IO) {
+        val local = localTracksFlow.value.filter { TrackClassifier.albumKey(it) == key }
+        val enabled = settings.settingsFlow.first().enabledSources
+        val missing = AlbumCatalog.trusted(local, shelf.catalog(key))?.missing.orEmpty()
+        val rows = missing.filter { row -> requested.any { it.uniqueKey == row.uniqueKey } }
+        if (rows.isEmpty()) return@withContext BatchEnqueueReport(0, 0)
+        val ready = shelf.resolveMissing(rows, shelf.lookup(local, enabled), enabled)
+        val current = localTracksFlow.value.filter { TrackClassifier.albumKey(it) == key }
+        val eligible = ready.filter { AlbumCatalog.inspect(current, listOf(it)).matches.isEmpty() }
+        enqueueBatchChecked(eligible)
     }
 
     fun refreshLocalLibrary(force: Boolean = false) {
@@ -323,7 +362,8 @@ class MusicRepository(
     private suspend fun updateLibrary(paths: List<File>? = null, force: Boolean = false) = scanLock.withLock {
         val entries = scanLocalAudioFiles(paths, force)
         _trackLanguages.value = entries.associate { it.track.localPath to it.language }
-        _localTracks.value = albumOrders.cached(entries.map { it.track })
+        indexedTracks = entries.map { it.track }
+        publishShelf()
     }
 
     private val embeddedCoverCacheDir: File
@@ -386,6 +426,7 @@ class MusicRepository(
             var title = parsedName
             var artist = parsedArtist
             var album = ""
+            var year = 0
             var disc = 0
             var number = 0
             var durationSec = 0
@@ -404,6 +445,7 @@ class MusicRepository(
                         ?.takeIf { it.isNotBlank() }?.let { artist = it }
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                         ?.takeIf { it.isNotBlank() }?.let { album = it }
+                    year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.take(4)?.toIntOrNull() ?: 0
                     disc = AlbumOrder.number(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER))
                     number = AlbumOrder.number(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER))
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
@@ -442,8 +484,9 @@ class MusicRepository(
                 artist = artist.ifBlank { "本地曲目" },
                 album = album.ifBlank { original?.album.orEmpty() },
                 albumId = original?.albumId.orEmpty(),
-                discNumber = disc,
-                trackNumber = number,
+                releaseYear = year.takeIf { it > 0 } ?: original?.releaseYear ?: 0,
+                discNumber = disc.takeIf { it > 0 } ?: original?.discNumber ?: 0,
+                trackNumber = number.takeIf { it > 0 } ?: original?.trackNumber ?: 0,
                 albumPosition = original?.albumPosition ?: 0,
                 playlistName = detectPlaylistFromPath(file),
                 durationSec = durationSec,
@@ -635,6 +678,7 @@ class MusicRepository(
         topArtists: List<String>,
         excludeKeys: Set<String>,
         enabledSources: Set<SourceId>,
+        plan: DiscoveryPlan,
         targetCount: Int = 12
     ): List<RadioTrackItem> = withContext(Dispatchers.IO) {
         discoveryEngine.buildPersonalRadio(
@@ -642,20 +686,21 @@ class MusicRepository(
             topArtists = topArtists,
             excludeKeys = excludeKeys,
             enabledSources = enabledSources,
+            plan = plan,
             targetCount = targetCount
         )
     }
 
     suspend fun fetchForYouPlaylists(
         topArtists: List<String>,
-        seedTracks: List<TasteSeed>
+        seedTracks: List<TasteSeed>, plan: DiscoveryPlan
     ): List<DiscoverPlaylistCard> = withContext(Dispatchers.IO) {
-        discoveryEngine.fetchForYouPlaylists(topArtists, seedTracks)
+        discoveryEngine.fetchForYouPlaylists(topArtists, seedTracks, plan)
     }
 
     suspend fun fetchCategoryPlaylists(category: String): List<DiscoverPlaylistCard> =
         withContext(Dispatchers.IO) {
-            discoveryEngine.fetchCategoryPlaylists(category, limit = 18)
+            discoveryEngine.categoryPool(category)
         }
 
     suspend fun fetchDiscoverPlaylistDetail(playlistId: String): PlaylistLinkResult =

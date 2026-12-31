@@ -41,7 +41,15 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import com.lenomusic.engine.discovery.Exploration
+import kotlin.math.roundToInt
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -93,6 +101,9 @@ fun DiscoverScreen(
     onEnsureInitialLoad: () -> Unit,
     onRefreshRadio: () -> Unit,
     onRefreshAll: () -> Unit,
+    onExploration: (Exploration) -> Unit,
+    onHide: (SongTrack?, DiscoverPlaylistCard?) -> Unit,
+    onRestore: () -> Unit,
     onSelectCategory: (String) -> Unit,
     onOpenPlaylist: (DiscoverPlaylistCard) -> Unit,
     onClosePlaylistDetail: () -> Unit,
@@ -100,7 +111,7 @@ fun DiscoverScreen(
     onPlayRadioList: (List<SongTrack>, Int) -> Unit,
     onDownloadTrack: (SongTrack) -> Unit,
     onPlaySmartMix: (LocalSmartMix) -> Unit,
-    onPlayDiscoverItem: (ImportTrackItem) -> Unit,
+    onPlayDiscoverItem: (List<ImportTrackItem>, Int) -> Unit,
     onDownloadDiscoverItem: (ImportTrackItem) -> Unit,
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -132,6 +143,13 @@ fun DiscoverScreen(
         return
     }
 
+    var tuning by rememberSaveable { mutableStateOf(false) }
+    if (tuning) ExplorationDialog(state.exploration, state.hiddenCount, onRestore,
+        { tuning = false }, { tuning = false; onExploration(it) })
+    LaunchedEffect(state.mixRevision) {
+        showAllRadio = false
+        recommendedScroll.scrollToItem(0)
+    }
     val queue = remember(state.radioTracks) { state.radioTracks.map { it.track } }
     BoxWithConstraints(modifier.fillMaxSize().musicCanvas(colors)) {
         val columns = ((maxWidth - 24.dp) / 164.dp).toInt().coerceIn(2, 5)
@@ -160,12 +178,27 @@ fun DiscoverScreen(
             }
             item("radio") {
                 RadioHero(
-                    summary = tasteSummary,
+                    summary = if (state.exploration == Exploration.RANDOM) "随机探索不同曲风" else tasteSummary,
                     loading = state.loadingRadio,
                     hasQueue = queue.isNotEmpty(),
                     onPlay = { if (queue.isEmpty()) onRefreshRadio() else onPlayRadioList(queue, 0) },
                     onRefresh = { showAllRadio = false; onRefreshRadio() }
                 )
+            }
+            item("exploration") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { tuning = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp), tint = colors.accentText)
+                        Text("  探索度 · " + state.exploration.label, color = colors.accentText)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (state.loadingRadio) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accentText)
+                    else if (queue.isNotEmpty()) Text("本轮 " + queue.size + " 首", style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary)
+                }
+                if (state.radioNotice.isNotEmpty()) Text(state.radioNotice,
+                    Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = colors.textSecondary,
+                    style = MaterialTheme.typography.labelMedium)
             }
             if (queue.isNotEmpty()) {
                 val visible = if (showAllRadio) state.radioTracks else state.radioTracks.take(2)
@@ -173,7 +206,7 @@ fun DiscoverScreen(
                 itemsIndexed(visible, key = { index, _ -> "radio-$index" }) { idx, item ->
                     RadioTrackRow(
                         item = item,
-                        showReason = showAllRadio,
+                        onHide = { onHide(item.track, null) },
                         first = idx == 0,
                         last = idx == visible.lastIndex,
                         isPlayingCurrent = currentPlayingKey == item.track.uniqueKey,
@@ -203,7 +236,7 @@ fun DiscoverScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         items(state.forYouPlaylists, key = { it.id }) { card ->
-                            PlaylistSquareCard(card, { onOpenPlaylist(card) }, Modifier.width(cardWidth))
+                            PlaylistSquareCard(card, { onOpenPlaylist(card) }, { onHide(null, card) }, Modifier.width(cardWidth))
                         }
                     }
                 }
@@ -259,7 +292,7 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     row.forEach { card ->
-                        PlaylistSquareCard(card, { onOpenPlaylist(card) }, Modifier.weight(1f))
+                        PlaylistSquareCard(card, { onOpenPlaylist(card) }, { onHide(null, card) }, Modifier.weight(1f))
                     }
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
@@ -283,6 +316,7 @@ private fun SectionHeader(title: String, loading: Boolean = false) {
 
 @Composable
 private fun RadioHero(summary: String, loading: Boolean, hasQueue: Boolean, onPlay: () -> Unit, onRefresh: () -> Unit) {
+    if (LenoTheme.colors.isDaylight) return DaylightRadio(summary, loading, hasQueue, onPlay, onRefresh)
     if (LenoTheme.colors.isTape) return TapeRadio(summary, loading, hasQueue, onPlay, onRefresh)
     if (LenoTheme.colors.isJade) return JadeRadio(summary, loading, hasQueue, onPlay, onRefresh)
     if (LenoTheme.colors.isClassic) {
@@ -357,6 +391,8 @@ private fun VinylArt(modifier: Modifier) {
 private fun SmartMixCard(mix: LocalSmartMix, onPlay: () -> Unit) {
     val colors = LenoTheme.colors
     val (icon, tint) = when (mix.id) {
+        "artist" -> Icons.Rounded.MusicNote to colors.accentFill
+        "unheard" -> Icons.Rounded.MusicNote to colors.accentFill
         "heavy" -> Icons.Rounded.Repeat to Color(0xFFC52A55)
         "rediscover" -> Icons.Rounded.History to Color(0xFF6C54B3)
         "lossless" -> Icons.Rounded.GraphicEq to Color(0xFF008575)
@@ -382,7 +418,7 @@ private fun SmartMixCard(mix: LocalSmartMix, onPlay: () -> Unit) {
 @Composable
 private fun RadioTrackRow(
     item: RadioTrackItem,
-    showReason: Boolean,
+    onHide: () -> Unit,
     first: Boolean,
     last: Boolean,
     isPlayingCurrent: Boolean,
@@ -446,7 +482,7 @@ private fun RadioTrackRow(
                     MetaBadge(text = track.ext.uppercase(), highlighted = track.isLossless)
                 }
             }
-            if (showReason && item.reason.isNotBlank()) {
+            if (item.reason.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = item.reason,
@@ -456,6 +492,9 @@ private fun RadioTrackRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+        IconButton(onClick = onHide, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.RemoveCircleOutline, "不感兴趣", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
         }
         IconButton(onClick = onDownload, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Rounded.Download, contentDescription = "下载 ${track.name}", tint = colors.textSecondary, modifier = Modifier.size(21.dp))
@@ -467,6 +506,7 @@ private fun RadioTrackRow(
 private fun PlaylistSquareCard(
     card: DiscoverPlaylistCard,
     onClick: () -> Unit,
+    onHide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LenoTheme.colors
@@ -487,6 +527,10 @@ private fun PlaylistSquareCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+            IconButton(onClick = onHide, modifier = Modifier.align(Alignment.BottomEnd).size(48.dp)) {
+                Icon(Icons.Rounded.RemoveCircleOutline, "不感兴趣",
+                    Modifier.background(Color.Black.copy(alpha = .55f), CircleShape).padding(5.dp).size(18.dp), tint = Color.White)
             }
             if (card.playCountText.isNotBlank()) {
                 Surface(
@@ -538,7 +582,7 @@ private fun DiscoverPlaylistDetailView(
     errorMessage: String,
     onBack: () -> Unit,
     onImportAll: () -> Unit,
-    onPlayItem: (ImportTrackItem) -> Unit,
+    onPlayItem: (List<ImportTrackItem>, Int) -> Unit,
     onDownloadItem: (ImportTrackItem) -> Unit,
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -656,7 +700,7 @@ private fun DiscoverPlaylistDetailView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !isResolving) { onPlayItem(item) }
+                                .clickable(enabled = !isResolving) { onPlayItem(tracks, idx) }
                                 .padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -710,4 +754,47 @@ private fun DiscoverPlaylistDetailView(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExplorationDialog(
+    current: Exploration, hidden: Int, restore: () -> Unit, dismiss: () -> Unit, apply: (Exploration) -> Unit
+) {
+    val colors = LenoTheme.colors
+    var position by rememberSaveable { mutableStateOf(current.ordinal.toFloat()) }
+    val selected = Exploration.entries[position.roundToInt().coerceIn(0, 3)]
+    AlertDialog(onDismissRequest = dismiss, containerColor = colors.surfaceCard,
+        title = { Text("推荐探索度", color = colors.textPrimary) },
+        text = {
+            Column {
+                Text(selected.label, color = colors.accentText, style = MaterialTheme.typography.titleMedium)
+                Slider(value = position, onValueChange = { position = it }, steps = 2, valueRange = 0f..3f,
+                    colors = SliderDefaults.colors(activeTrackColor = colors.accentText, inactiveTrackColor = colors.chipContainer),
+                    thumb = {
+                        when {
+                            colors.isTape -> TapeThumb()
+                            colors.isClassic -> Box(Modifier.size(24.dp).classicChrome(true))
+                            colors.isJade -> Box(Modifier.size(24.dp).jadeStone(pale = true))
+                            else -> Box(Modifier.size(21.dp).background(colors.accentText, CircleShape))
+                        }
+                    })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("熟悉", color = colors.textSecondary)
+                    Text("探索", color = colors.textSecondary)
+                }
+                Spacer(Modifier.height(14.dp))
+                val (known, related, explore) = selected.weights
+                Text("熟悉 $known%  ·  相似 $related%  ·  探索 $explore%", color = colors.textPrimary,
+                    style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Text("私人 FM 和为你推荐会按这个比例尝试选取内容，曲目不足时自动调整。点 ⊖ 可隐藏歌曲或歌单 90 天。",
+                    color = colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                if (hidden > 0) TextButton(onClick = { dismiss(); restore() }) {
+                    Text("恢复全部隐藏项（$hidden）", color = colors.accentText)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { apply(selected) }) { Text("应用", color = colors.accentText) } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消", color = colors.textSecondary) } })
 }

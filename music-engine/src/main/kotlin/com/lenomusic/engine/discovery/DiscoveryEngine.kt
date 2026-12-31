@@ -14,6 +14,8 @@ import com.lenomusic.engine.playlist.PlaylistMatcher
 import com.lenomusic.engine.sources.NeteaseSource
 import com.lenomusic.engine.sources.SourceRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -93,12 +95,6 @@ class DiscoveryEngine(
             "精品", "后摇", "华语", "轻音乐", "欧美", "爵士",
             "摇滚", "独立", "粤语", "日语", "古典", "ACG", "民谣", "电子", "夜晚"
         )
-
-        private fun normalizeTitleArtistKey(title: String, artist: String): String {
-            val ct = TrackMatchScorer.coreTitle(title)
-            val ca = TrackMatchScorer.artistTokens(artist).firstOrNull().orEmpty()
-            return "$ct|$ca"
-        }
 
         fun parseSimiSongsBody(body: String): List<ImportTrackItem> {
             val out = mutableListOf<ImportTrackItem>()
@@ -230,11 +226,11 @@ class DiscoveryEngine(
             .filter { it.trackCount in 6..500 }
     }
 
-    fun fetchCategoryPlaylists(category: String, limit: Int = 18): List<DiscoverPlaylistCard> {
+    fun fetchCategoryPlaylists(category: String, limit: Int = 18, page: Int = 0): List<DiscoverPlaylistCard> {
         val url = if (category == "精品" || category.isBlank()) {
             "$BASE/api/playlist/highquality/list?cat=${EngineHttpClient.urlEncode("全部")}&limit=$limit"
         } else {
-            "$BASE/api/playlist/list?cat=${EngineHttpClient.urlEncode(category)}&order=hot&limit=$limit&offset=0"
+            "$BASE/api/playlist/list?cat=${EngineHttpClient.urlEncode(category)}&order=hot&limit=$limit&offset=${page * limit}"
         }
         val resp = http.get(url, HEADERS)
         if (!resp.isOk) return emptyList()
@@ -244,111 +240,104 @@ class DiscoveryEngine(
     fun fetchPlaylistDetail(playlistId: String): PlaylistLinkResult =
         PlaylistLinkFetcher.fetch(http, "https://music.163.com/#/playlist?id=$playlistId")
 
-    suspend fun fetchForYouPlaylists(
-        topArtists: List<String>,
-        seedTracks: List<TasteSeed>
-    ): List<DiscoverPlaylistCard> = coroutineScope {
-        val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<DiscoverPlaylistCard>>>()
-
-        // 1. Similar playlists from up to 2 top favorite / recently-played seed tracks
-        seedTracks.take(2).forEach { seed ->
-            jobs += async(Dispatchers.IO) {
-                withTimeoutOrNull(6_000L) {
-                    val nid = resolveNeteaseSongId(seed)
-                    if (nid.isNotBlank()) {
-                        fetchSimilarPlaylistsByNeteaseId(nid, reason = "与《${seed.title}》相似")
-                    } else emptyList()
-                }.orEmpty()
-            }
-        }
-
-        // 2. Curated playlists matching user's top 3 local artists
-        topArtists.distinct().take(3).forEach { artist ->
-            jobs += async(Dispatchers.IO) {
-                withTimeoutOrNull(6_000L) {
-                    searchPlaylists(artist, limit = 4, reason = "因为你常听 $artist")
-                }.orEmpty()
-            }
-        }
-
-        // 3. Boutique fallback so even an empty library gets rich curated playlists
-        jobs += async(Dispatchers.IO) {
-            withTimeoutOrNull(6_000L) {
-                fetchCategoryPlaylists("精品", limit = 6)
-                    .map { it.copy(reason = it.reason.ifBlank { "编辑精选" }) }
-            }.orEmpty()
-        }
-
-        val combined = jobs.awaitAll().flatten()
-        val seenIds = HashSet<String>()
-        val result = mutableListOf<DiscoverPlaylistCard>()
-        for (card in combined) {
-            if (seenIds.add(card.id)) {
-                result += card
-                if (result.size >= 14) break
-            }
-        }
-        result
+    private suspend fun <T> source(block: suspend () -> List<T>): List<T> = try {
+        withTimeoutOrNull(8_000L) { block() }.orEmpty()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        emptyList()
     }
 
-    /**
-     * Generates a ready-to-play Personal Radio queue tailored to user's local library & favorites,
-     * resolving playable lossless streams in parallel via Kuwo / Netease / enabled sources.
-     */
+    fun categoryPool(category: String): List<DiscoverPlaylistCard> {
+        // The high-quality endpoint ignores offset. Sample a larger set locally instead.
+        if (category == "精品") return fetchCategoryPlaylists(category, limit = 72)
+        val page = (0..5).random()
+        val cards = fetchCategoryPlaylists(category, 30, page)
+        return if (page != 0 && cards.size < 18)
+            (cards + fetchCategoryPlaylists(category, 30)).distinctBy { it.id } else cards
+    }
+
+    suspend fun fetchForYouPlaylists(
+        topArtists: List<String>, seedTracks: List<TasteSeed>, plan: DiscoveryPlan
+    ): List<DiscoverPlaylistCard> = coroutineScope {
+        val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<Suggestion<DiscoverPlaylistCard>>>>()
+        fun add(lane: Lane, fetch: () -> List<DiscoverPlaylistCard>) {
+            tasks += async(Dispatchers.IO) {
+                source { fetch().map { Suggestion(it, lane, it.id, it.creator) } }
+            }
+        }
+        plan.seeds(seedTracks, 2).forEach { seed ->
+            add(Lane.RELATED) {
+                val id = resolveNeteaseSongId(seed)
+                if (id.isBlank()) emptyList() else fetchSimilarPlaylistsByNeteaseId(id, "与《${seed.title}》相似")
+            }
+        }
+        if (plan.mode != Exploration.RANDOM) topArtists.distinct().shuffled().take(3).forEach { artist ->
+            add(Lane.FAVORITE) { searchPlaylists(artist, 8, "围绕 $artist 的精选") }
+        }
+        plan.categories().take(if (tasks.isEmpty()) 3 else 2).forEach { tag ->
+            add(Lane.EXPLORE) { categoryPool(tag).map { it.copy(reason = "探索 · $tag") } }
+        }
+        val pool = tasks.awaitAll().flatten().ifEmpty {
+            source { categoryPool("精品").map { Suggestion(it, Lane.EXPLORE, it.id, it.creator) } }
+        }
+        plan.pick(pool, 14)
+    }
+
     suspend fun buildPersonalRadio(
         seeds: List<TasteSeed>,
         topArtists: List<String>,
         excludeKeys: Set<String>,
         enabledSources: Set<SourceId>,
+        plan: DiscoveryPlan,
         targetCount: Int = 12
     ): List<RadioTrackItem> = coroutineScope {
-        val rawCandidates = mutableListOf<Pair<ImportTrackItem, String>>()
-
-        // 1. Pull similar songs from up to 4 shuffled weighted seeds concurrently
-        val pickedSeeds = seeds.sortedByDescending { it.weight }.take(8).shuffled().take(4)
-        if (pickedSeeds.isNotEmpty()) {
-            val simiLists = pickedSeeds.map { seed ->
-                async(Dispatchers.IO) {
-                    withTimeoutOrNull(6_000L) {
-                        val nid = resolveNeteaseSongId(seed)
-                        if (nid.isNotBlank()) {
-                            fetchSimilarSongsByNeteaseId(nid, limit = 8)
-                                .map { it to "与《${seed.title}》相似" }
-                        } else emptyList()
-                    }.orEmpty()
+        val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<Suggestion<Pair<ImportTrackItem, String>>>>>()
+        fun add(lane: Lane, fetch: () -> List<Pair<ImportTrackItem, String>>) {
+            tasks += async(Dispatchers.IO) {
+                source {
+                    fetch().mapNotNull { (item, reason) ->
+                        val key = songKey(item.title, item.artist)
+                        if (key.startsWith("|") || key in excludeKeys) null
+                        else Suggestion(item to reason, lane, key, artistKey(item.artist))
+                    }
                 }
-            }.awaitAll().flatten()
-            rawCandidates += simiLists
+            }
         }
-
-        // 2. Also sample fresh tracks from a curated playlist matching a top artist (or boutique chart if new user)
-        if (rawCandidates.size < targetCount) {
-            val extraFromPlaylist = withTimeoutOrNull(7_000L) {
-                val chosenArtist = topArtists.shuffled().firstOrNull()
-                val playlists = if (!chosenArtist.isNullOrBlank()) {
-                    searchPlaylists(chosenArtist, limit = 5, reason = "来自 $chosenArtist 相关精选")
-                } else {
-                    fetchCategoryPlaylists("精品", limit = 6)
-                }
-                val pl = playlists.shuffled().firstOrNull()
-                if (pl != null) {
-                    val detail = fetchPlaylistDetail(pl.id)
-                    val tagReason = if (!chosenArtist.isNullOrBlank()) "因你常听 $chosenArtist" else "精选漫游 · ${pl.name.take(12)}"
-                    detail.items.shuffled().take(12).map { it to tagReason }
-                } else emptyList()
-            }.orEmpty()
-            rawCandidates += extraFromPlaylist
+        plan.seeds(seeds, 4).forEach { seed ->
+            add(Lane.RELATED) {
+                val nid = resolveNeteaseSongId(seed)
+                if (nid.isBlank()) emptyList() else fetchSimilarSongsByNeteaseId(nid, 8)
+                    .map { it to "与《${seed.title}》相似" }
+            }
         }
-
-        // Deduplicate against owned/skipped songs and within the batch
-        val seenKeys = HashSet<String>(excludeKeys)
-        val filteredItems = mutableListOf<Pair<ImportTrackItem, String>>()
-        for ((item, reason) in rawCandidates.shuffled()) {
-            val k = normalizeTitleArtistKey(item.title, item.artist)
-            if (k.startsWith("|") || !seenKeys.add(k)) continue
-            filteredItems += item to reason
-            if (filteredItems.size >= targetCount + 4) break
+        if (plan.mode != Exploration.RANDOM) topArtists.take(8).randomOrNull()?.let { artist ->
+            add(Lane.FAVORITE) {
+                searchPlaylists(artist, 8).filterNot { it.id in plan.excludedLists }.randomOrNull()?.let { card ->
+                    fetchPlaylistDetail(card.id).items.shuffled().take(40)
+                        .map { it to "$artist 相关歌单" }
+                }.orEmpty()
+            }
         }
+        plan.categories().take(if (tasks.isEmpty()) 3 else 2).forEach { tag ->
+            add(Lane.EXPLORE) {
+                categoryPool(tag).filterNot { it.id in plan.excludedLists }.randomOrNull()?.let { card ->
+                    fetchPlaylistDetail(card.id).items.shuffled().take(35)
+                        .map { it to "探索 · $tag" }
+                }.orEmpty()
+            }
+        }
+        val candidates = tasks.awaitAll().flatten().ifEmpty {
+            source {
+                categoryPool("精品").filterNot { it.id in plan.excludedLists }.randomOrNull()?.let { card ->
+                    fetchPlaylistDetail(card.id).items.shuffled().take(50).map {
+                        Suggestion(it to "精选漫游", Lane.EXPLORE, songKey(it.title, it.artist), artistKey(it.artist))
+                    }
+                }.orEmpty()
+            }
+        }
+        ensureActive()
+        val filteredItems = plan.copy(blocked = plan.blocked + excludeKeys).pick(candidates, targetCount + 4)
 
         // 3. Resolve playable lossless tracks in parallel (prefer fast Kuwo + direct Netease ID)
         val resolveSources = buildList {
@@ -364,11 +353,13 @@ class DiscoveryEngine(
         val resolved = filteredItems.map { (item, reason) ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
-                    val track = resolvePlayableRadioTrack(item, resolveSources)
+                    val track = source { listOfNotNull(resolvePlayableRadioTrack(item, resolveSources)) }.firstOrNull()
                     if (track != null) RadioTrackItem(track = track, reason = reason) else null
                 }
             }
-        }.awaitAll().filterNotNull().take(targetCount)
+        }.awaitAll().filterNotNull().distinctBy { songKey(it.track.name, it.track.artist) }
+            .filter { songKey(it.track.name, it.track.artist) !in excludeKeys && songKey(it.track.name, it.track.artist) !in plan.blocked }
+            .take(targetCount)
 
         resolved
     }

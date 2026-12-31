@@ -239,10 +239,8 @@ fun LibraryScreen(
             val album = remember(localTracks, route.albumKey) {
                 TrackClassifier.groupByAlbum(localTracks).firstOrNull { it.key == route.albumKey }
             }
-            LaunchedEffect(route.albumKey, album?.tracks?.size) {
-                album?.let { viewModel.resolveOpenAlbum(it.tracks) }
-            }
             AlbumDetailView(
+                viewModel = viewModel,
                 album = album,
                 currentPlayingKey = currentPlayingKey,
                 onBack = onPopBack,
@@ -315,6 +313,7 @@ private fun LibraryHomeView(
 ) {
     val colors = LenoTheme.colors
 
+    val columns = LocalAlbumColumns.current
     Column(modifier.fillMaxSize().musicCanvas(colors)) {
         if (colors.usesBar) ClassicBar(
             title = "资料库",
@@ -339,9 +338,10 @@ private fun LibraryHomeView(
                         .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (colors.isDaylight) DaylightPreview(Modifier.padding(end = 12.dp).size(46.dp))
                     Text(
                         text = "资料库",
-                        style = MaterialTheme.typography.displaySmall,
+                        style = if (colors.isDaylight) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall,
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
@@ -417,61 +417,65 @@ private fun LibraryHomeView(
                     color = colors.surfaceCard
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        categories.forEachIndexed { idx, item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(if (colors.isJade) 48.dp else 54.dp)
-                                    .clickable { onNavigate(item.route) }
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (colors.isClassic) {
-                                    val tint = when (item.route) {
-                                        LibraryRoute.Playlists -> Color(0xFF4079BD)
-                                        LibraryRoute.Songs -> Color(0xFFE77519)
-                                        LibraryRoute.Albums -> Color(0xFF805AB5)
-                                        LibraryRoute.Artists -> Color(0xFF358457)
-                                        LibraryRoute.Languages -> Color(0xFF1596B2)
-                                        LibraryRoute.ListeningHistory -> Color(0xFF497BA4)
-                                        LibraryRoute.Favorites -> Color(0xFFD63847)
-                                        else -> Color(0xFF414955)
+                        val groups = categories.chunked(if (columns >= 3) 2 else 1)
+                        groups.forEachIndexed { idx, group ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                group.forEachIndexed { col, item ->
+                                    if (col > 0) Spacer(Modifier.width(1.dp).height(30.dp).background(colors.hairline))
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(if (colors.isJade) 48.dp else 54.dp)
+                                            .clickable { onNavigate(item.route) }
+                                            .padding(horizontal = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (colors.isClassic) {
+                                            val tint = when (item.route) {
+                                                LibraryRoute.Playlists -> Color(0xFF4079BD)
+                                                LibraryRoute.Songs -> Color(0xFFE77519)
+                                                LibraryRoute.Albums -> Color(0xFF805AB5)
+                                                LibraryRoute.Artists -> Color(0xFF358457)
+                                                LibraryRoute.Languages -> Color(0xFF1596B2)
+                                                LibraryRoute.ListeningHistory -> Color(0xFF497BA4)
+                                                LibraryRoute.Favorites -> Color(0xFFD63847)
+                                                else -> Color(0xFF414955)
+                                            }
+                                            ClassicTile(item.icon, tint)
+                                        } else Icon(
+                                            imageVector = item.icon,
+                                            contentDescription = null,
+                                            tint = colors.accentText,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Text(
+                                            text = item.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (item.count > 0) {
+                                            Text(
+                                                text = item.count.toString(),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.textSecondary
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
-                                    ClassicTile(item.icon, tint)
-                                } else Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = colors.accentText,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(Modifier.width(14.dp))
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (item.count > 0) {
-                                    Text(
-                                        text = item.count.toString(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textSecondary
-                                    )
-                                    Spacer(Modifier.width(4.dp))
                                 }
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
-                            if (idx < categories.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = if (colors.isClassic) 0.dp else 52.dp),
-                                    color = colors.hairline
-                                )
-                            }
+                            if (idx < groups.lastIndex) HorizontalDivider(
+                                Modifier.padding(start = if (colors.isClassic || columns >= 3) 0.dp else 52.dp),
+                                color = colors.hairline
+                            )
                         }
                     }
                 }
@@ -512,7 +516,6 @@ private fun LibraryHomeView(
                     }
                 }
             } else {
-                // Apple Music signature: "最近添加" 2-column visual artwork grid (collections.md > grid for image content)
                 item {
                     if (colors.isJade) JadeSection("最近添加") else Text(
                         text = "最近添加",
@@ -522,10 +525,8 @@ private fun LibraryHomeView(
                     )
                 }
 
-                // Show recent albums (if grouped) or tracks in clean 2-column rows
-                val recentAlbums = albums.take(6)
-                val albumPairs = recentAlbums.chunked(2)
-                items(albumPairs) { pair ->
+                val rows = albums.take(maxOf(6, columns * 2)).chunked(columns)
+                items(rows) { pair ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -539,7 +540,7 @@ private fun LibraryHomeView(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        if (pair.size == 1) {
+                        repeat(columns - pair.size) {
                             Spacer(Modifier.weight(1f))
                         }
                     }
@@ -752,7 +753,8 @@ private fun AlbumsGridView(
     modifier: Modifier = Modifier
 ) {
     val colors = LenoTheme.colors
-    val pairs = albums.chunked(2)
+    val columns = LocalAlbumColumns.current
+    val pairs = remember(albums, columns) { albums.chunked(columns) }
     LazyColumn(
         modifier = modifier.fillMaxSize().musicCanvas(colors),
         contentPadding = bottomContentPadding
@@ -791,7 +793,7 @@ private fun AlbumsGridView(
                     pair.forEach { album ->
                         AlbumGridCard(album = album, onClick = { onOpenAlbum(album) }, modifier = Modifier.weight(1f))
                     }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    repeat(columns - pair.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -826,6 +828,8 @@ private fun AlbumGridCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (LocalAlbumColumns.current >= 3) {
+                TabletSleeve(album.title)
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Album,
@@ -855,6 +859,7 @@ private fun AlbumGridCard(
 
 @Composable
 private fun AlbumDetailView(
+    viewModel: AppViewModel,
     album: AlbumGroup?,
     currentPlayingKey: String?,
     onBack: () -> Unit,
@@ -955,9 +960,18 @@ private fun AlbumDetailView(
             }
             PlayShuffleActionRow(tracks = album.tracks, onPlayAll = onPlayAll)
         }
+        if (album.tracks.first().album.isNotBlank()) item("collection") {
+            AlbumTools(album, viewModel)
+        }
+        val multi = album.tracks.any { it.discNumber > 1 }
         itemsIndexed(album.tracks, key = { _, t -> "alb_${t.localPath}" }) { index, track ->
             Surface(color = colors.surfaceCard, modifier = Modifier.fillMaxWidth()) {
                 Column {
+                    if (multi && track.discNumber != album.tracks.getOrNull(index - 1)?.discNumber) {
+                        Text(if (track.discNumber > 0) "Disc " + track.discNumber else "碟号未知",
+                            Modifier.fillMaxWidth().background(colors.chipContainer).padding(horizontal = 16.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelLarge, color = colors.accentText)
+                    }
                     SongRowItem(
                         track = track,
                         isPlayingCurrent = currentPlayingKey == track.uniqueKey,

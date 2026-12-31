@@ -18,6 +18,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 import com.lenomusic.android.playback.PlaybackQueue
 import com.lenomusic.android.ui.theme.*
 
@@ -35,6 +36,7 @@ internal fun PlaybackQueueSheet(
 ) {
     val colors = LenoTheme.colors
     val list = rememberLazyListState((order.current - 1).coerceAtLeast(0))
+    val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
     var menu by remember(order) { mutableIntStateOf(-1) }
     ModalBottomSheet(
@@ -42,13 +44,16 @@ internal fun PlaybackQueueSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surfaceCanvas
     ) {
-        Column(Modifier.fillMaxWidth().musicCanvas(colors).padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("播放队列", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
-                    Text("${order.current + 1} / ${order.tracks.size}  ·  ${order.mode.label}",
-                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                }
+        Column(Modifier.fillMaxWidth().musicCanvas(colors).padding(bottom = 16.dp)) {
+            if (colors.usesBar) {
+                ClassicBar("播放队列", pinned = true, leading = {
+                    ClassicKey("收起队列", onDismiss, Icons.Rounded.Close)
+                }, trailing = {
+                    if (order.tracks.size > 1) ClassicKey("清空其余", { confirmClear = true }, Icons.Rounded.PlaylistRemove)
+                })
+            } else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("播放队列", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                    color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (order.tracks.size > 1) TextButton(onClick = { confirmClear = true }) {
                     Text("清空其余", color = colors.accentText)
                 }
@@ -56,16 +61,27 @@ internal fun PlaybackQueueSheet(
                     Icon(Icons.Rounded.Close, "收起队列", tint = colors.textSecondary)
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${order.current + 1} / ${order.tracks.size}  ·  ${order.mode.label}",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(enabled = order.currentTrack != null, onClick = {
+                    scope.launch { list.scrollToItem(order.current.coerceAtLeast(0)) }
+                }) {
+                    Icon(Icons.Rounded.MyLocation, null, Modifier.size(16.dp), tint = colors.accentText)
+                    Text("  定位当前", color = colors.accentText, maxLines = 1)
+                }
+            }
             LazyColumn(
                 state = list,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).musicGroup(colors)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(max = 460.dp).musicGroup(colors)
                     .clip(RoundedCornerShape(12.dp)).background(colors.surfaceCard)
             ) {
                 itemsIndexed(order.tracks) { index, track ->
                     val current = index == order.current
                     Row(
                         modifier = Modifier.fillMaxWidth()
-                            .background(if (current) colors.accentFill.copy(alpha = 0.12f) else colors.surfaceCard)
+                            .background(if (current) colors.accentText.copy(alpha = 0.12f) else colors.surfaceCard)
                             .clickable { onSelect(index) }
                             .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -127,9 +143,10 @@ internal fun PlaybackQueueSheet(
     }
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false },
+        containerColor = colors.surfaceCard,
         title = { Text("只保留当前歌曲？") },
         text = { Text("其余歌曲将移出播放队列，曲库文件会保留。") },
-        confirmButton = { TextButton(onClick = { confirmClear = false; onKeepCurrent() }) { Text("只保留当前") } },
-        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } }
+        confirmButton = { TextButton(onClick = { confirmClear = false; onKeepCurrent() }) { Text("只保留当前", color = colors.signalDanger) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消", color = colors.accentText) } }
     )
 }

@@ -97,26 +97,29 @@ object TrackClassifier {
         return parts.ifEmpty { listOf(cleaned) }
     }
 
-    private val ALBUM_EDITION_BRACKETS = Regex(
-        """[\(\[（【](?:[^()\[\]（）【】]*(?:精装|平装|珍藏|典藏|豪华|预购|庆功|台湾|香港|港版|内地|大陆|日本|初回|限定|重制|周年|影音|升级|特别|全新|官方|数字|专辑|deluxe|remaster|edition|version|bonus|special|expanded|standard|explicit|clean)[^()\[\]（）【】]*)[\)\]）】]""",
+    // Disc suffixes belong to a release. Edition names remain part of its identity.
+    private val discSuffix = Regex(
+        """(?:\s*[(（\[【]|[\s_-]+|(?<=[一-龥]))(?:disc|disk|cd)\s*0*([1-9]\d?)(?:\s*[/／]\s*\d+)?[)）\]】]?\s*$""",
         RegexOption.IGNORE_CASE
     )
-    private val ALBUM_SPACES = Regex("""\s+""")
+    private val spaces = Regex("""\s+""")
 
-    fun normalizeAlbumKeyTitle(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return "单曲合集"
-        val stripped = ALBUM_EDITION_BRACKETS.replace(trimmed, " ")
-            .replace(ALBUM_SPACES, " ")
-            .trim()
-        return (if (stripped.isNotBlank()) stripped else trimmed).lowercase()
+    fun discSuffixNumber(title: String) = discSuffix.find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    fun releaseTitle(title: String): String = title.trim().let { raw ->
+        discSuffix.replace(raw, "").trim().ifBlank { raw }
     }
+
+    fun normalizeAlbumKeyTitle(raw: String) =
+        releaseTitle(raw).replace(spaces, " ").lowercase().ifBlank { "单曲合集" }
+
+    fun albumKey(t: SongTrack) = normalizeAlbumKeyTitle(t.album) + "|" + splitArtists(t.artist).first().lowercase()
 
     /** Keep the most recently updated album first. Unnumbered singles stay in place. */
     fun downloadedOrder(tracks: List<SongTrack>, albums: List<AlbumGroup>): List<SongTrack> {
         val byPath = mutableMapOf<String, AlbumGroup>()
         for (album in albums) {
-            if (album.tracks.size < 2 || album.tracks.none { it.trackNumber > 0 || it.albumPosition > 0 }) continue
+            if (album.tracks.size < 2 || album.tracks.none { it.manualRank > 0 || it.trackNumber > 0 || it.albumPosition > 0 }) continue
             album.tracks.filter { it.album.isNotBlank() && it.localPath.isNotBlank() }
                 .forEach { byPath[it.localPath] = album }
         }
@@ -131,14 +134,10 @@ object TrackClassifier {
     }
 
     fun groupByAlbum(tracks: List<SongTrack>): List<AlbumGroup> {
-        return tracks
-            .groupBy { t ->
-                val albKey = normalizeAlbumKeyTitle(t.album)
-                val primaryArtist = splitArtists(t.artist).first()
-                "$albKey|${primaryArtist.lowercase()}"
-            }
+        return tracks.map(AlbumCatalog::withDisc)
+            .groupBy(::albumKey)
             .map { (key, list) ->
-                val title = list.map { it.album.trim() }
+                val title = list.map { releaseTitle(it.album) }
                     .filter { it.isNotBlank() }
                     .minByOrNull { it.length }
                     ?: "单曲合集"

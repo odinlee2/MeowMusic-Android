@@ -62,6 +62,7 @@ private val gloss = Brush.verticalGradient(
 )
 
 fun Modifier.musicCanvas(colors: LenoExtendedColors): Modifier {
+    if (colors.isDaylight) return background(Brush.verticalGradient(listOf(colors.surfaceCard, colors.surfaceCanvas)))
     if (colors.isTape) return tapeMetal(dark = true)
     if (colors.isJade) return silk()
     if (!colors.isClassic) return background(colors.surfaceCanvas)
@@ -95,12 +96,14 @@ fun Modifier.tableBevel(): Modifier {
 }
 
 fun Modifier.musicGroup(colors: LenoExtendedColors): Modifier =
-    if (colors.isTape) border(1.dp, colors.glassBorder, RoundedCornerShape(9.dp))
+    if (colors.isDaylight) border(0.7.dp, colors.hairline, RoundedCornerShape(10.dp))
+    else if (colors.isTape) border(1.dp, colors.glassBorder, RoundedCornerShape(9.dp))
     else if (colors.isJade) border(0.75.dp, gold, RoundedCornerShape(10.dp))
     else if (!colors.isClassic) this else
     shadow(1.dp, RoundedCornerShape(11.dp)).border(1.dp, edge, RoundedCornerShape(11.dp))
 
 fun Modifier.musicCover(colors: LenoExtendedColors): Modifier {
+    if (colors.isDaylight) return border(0.75.dp, colors.glassBorder, RoundedCornerShape(3.dp)).padding(2.dp)
     if (colors.isTape) return border(1.dp, colors.glassBorder, RoundedCornerShape(4.dp)).padding(2.dp)
     if (colors.isJade) return mount(2.dp)
     if (!colors.isClassic) return this
@@ -209,44 +212,56 @@ fun ClassicSwitch(checked: Boolean, label: String, onChange: (Boolean) -> Unit) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearancePicker(current: AppStyle, onChange: (AppStyle) -> Unit) {
     val colors = LenoTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Text("界面风格", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary,
             modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (style in AppStyle.entries) {
-                val active = current == style
-                val shape = RoundedCornerShape(10.dp)
-                Column(Modifier.weight(1f).clip(shape).background(colors.surfaceCard)
-                    .border(if (active) 2.dp else 1.dp, if (active) colors.accentText else colors.hairline, shape)
-                    .selectable(active, role = Role.RadioButton) { if (!active) onChange(style) }
-                    .padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    val retro = style == AppStyle.CLASSIC
-                    val jade = style == AppStyle.JADE
-                    val tape = style == AppStyle.WALKMAN
-                    val tint = if (tape) tapeOrange else if (jade) pine else if (retro) Color.White else LightExtendedColors.accentFill
-                    Box(Modifier.fillMaxWidth().height(98.dp).clip(RoundedCornerShape(6.dp))
-                        .background(if (tape) TapeColors.surfaceElevated else if (retro) Color(0xFF20232A) else if (jade) paper else Color(0xFFFFE4EB)),
-                        contentAlignment = Alignment.Center) {
-                        if (tape) TapePreview()
-                        else if (jade) Landscape(Modifier.matchParentSize(), portrait = true)
-                        else Box(Modifier.padding(bottom = 19.dp).size(46.dp).clip(CircleShape)
-                            .background(if (retro) classicMetal else Brush.verticalGradient(listOf(Color.White, Color(0xFFFFB8C9)))),
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val labelWidth = with(androidx.compose.ui.platform.LocalDensity.current) { 12.sp.toDp() * 5 + 4.dp }
+            val columns = if (maxWidth >= (labelWidth + 12.dp) * 5 + 32.dp) 5 else if (maxWidth >= (labelWidth + 12.dp) * 3 + 16.dp) 3 else 2
+            FlowRow(
+                Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                maxItemsInEachRow = columns
+            ) {
+                for (style in AppStyle.entries) {
+                    val active = current == style
+                    val shape = RoundedCornerShape(10.dp)
+                    Column(Modifier.weight(1f).clip(shape).background(colors.surfaceCard)
+                        .border(if (active) 2.dp else 1.dp, if (active) colors.accentText else colors.hairline, shape)
+                        .selectable(active, role = Role.RadioButton) { if (!active) onChange(style) }
+                        .padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val retro = style == AppStyle.CLASSIC
+                        val jade = style == AppStyle.JADE
+                        val tape = style == AppStyle.WALKMAN
+                        val cd = style == AppStyle.DAYLIGHT
+                        val tint = if (cd) Color(0xFF882935) else if (tape) tapeOrange else if (jade) pine else if (retro) Color.White else LightExtendedColors.accentFill
+                        Box(Modifier.fillMaxWidth().height(98.dp).clip(RoundedCornerShape(6.dp))
+                            .background(if (cd) Color(0xFFECE5DB) else if (tape) TapeColors.surfaceElevated else if (retro) Color(0xFF20232A) else if (jade) paper else Color(0xFFFFE4EB)),
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.MusicNote, null, tint = if (retro) Color.DarkGray else tint)
+                            if (cd) DaylightPreview(Modifier.padding(bottom = 21.dp).size(62.dp))
+                            else if (tape) TapePreview()
+                            else if (jade) Landscape(Modifier.matchParentSize(), portrait = true)
+                            else Box(Modifier.padding(bottom = 19.dp).size(46.dp).clip(CircleShape)
+                                .background(if (retro) classicMetal else Brush.verticalGradient(listOf(Color.White, Color(0xFFFFB8C9)))),
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.MusicNote, null, tint = if (retro) Color.DarkGray else tint)
+                            }
+                            Row(Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                for (n in 0..2) Box(Modifier.size(if (n == 1) 13.dp else 7.dp).background(tint, CircleShape))
+                            }
+                            if (active) Icon(Icons.Rounded.CheckCircle, null, tint = colors.accentText,
+                                modifier = Modifier.align(Alignment.TopEnd).size(20.dp).background(Color.White, CircleShape))
                         }
-                        Row(Modifier.align(Alignment.BottomCenter).padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            for (n in 0..2) Box(Modifier.size(if (n == 1) 13.dp else 7.dp).background(tint, CircleShape))
-                        }
-                        if (active) Icon(Icons.Rounded.CheckCircle, null, tint = colors.accentText,
-                            modifier = Modifier.align(Alignment.TopEnd).size(20.dp).background(Color.White, CircleShape))
+                        Text(style.label, Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.labelLarge,
+                            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = colors.textPrimary)
                     }
-                    Text(style.label, Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.labelLarge,
-                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = colors.textPrimary)
                 }
             }
         }

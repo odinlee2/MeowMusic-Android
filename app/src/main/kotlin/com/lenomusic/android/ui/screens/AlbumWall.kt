@@ -71,6 +71,7 @@ internal fun AlbumWall(
     showPlayer: () -> Unit, resolveOrder: (List<SongTrack>) -> Unit = {}
 ) {
     if (albums.isEmpty()) return
+    val cd = LenoTheme.colors.takeIf { it.isDaylight }
     val tape = LenoTheme.colors.isTape
     val jade = LenoTheme.colors.isJade
     val count = albums.size
@@ -120,11 +121,11 @@ internal fun AlbumWall(
     val cutout = WindowInsets.safeDrawing.asPaddingValues()
     val edge = maxOf(cutout.calculateLeftPadding(LayoutDirection.Ltr),
         cutout.calculateRightPadding(LayoutDirection.Ltr), 6.dp)
-    Column(Modifier.fillMaxSize().background(if (jade) paper else if (tape) TapeColors.surfaceCanvas else Color.Black)
+    Column(Modifier.fillMaxSize().background(cd?.surfaceCanvas ?: if (jade) paper else if (tape) TapeColors.surfaceCanvas else Color.Black)
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))) {
-        Row(Modifier.fillMaxWidth().height(48.dp).then(if (jade) Modifier.silk(true) else if (tape) Modifier.tapeMetal() else Modifier.background(wallChrome)).drawBehind {
-            if (jade) return@drawBehind
+        Row(Modifier.fillMaxWidth().height(48.dp).then(if (cd != null) Modifier.background(cd.surfaceCard) else if (jade) Modifier.silk(true) else if (tape) Modifier.tapeMetal() else Modifier.background(wallChrome)).drawBehind {
+            if (jade || cd != null) return@drawBehind
             drawRect(Color(0x55FFFFFF), size = Size(size.width, 1f))
             drawRect(Color.Black, Offset(0f, size.height - 1f), Size(size.width, 1f))
         }.padding(horizontal = edge), verticalAlignment = Alignment.CenterVertically) {
@@ -132,9 +133,9 @@ internal fun AlbumWall(
                 if (details) "返回封面墙" else "退出封面墙", ::back)
             Column(Modifier.weight(1f).clickable(enabled = current != null, onClick = showPlayer)
                 .padding(horizontal = 6.dp)) {
-                Text(current?.name ?: "专辑封面墙", color = if (jade) pine else Color.White, maxLines = 1,
+                Text(current?.name ?: "专辑封面墙", color = cd?.textPrimary ?: if (jade) pine else Color.White, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                if (current != null) Text(current.artist, color = if (jade) pine else Color(0xFFBEC4CF),
+                if (current != null) Text(current.artist, color = cd?.textSecondary ?: if (jade) pine else Color(0xFFBEC4CF),
                     fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (current != null) {
@@ -143,7 +144,7 @@ internal fun AlbumWall(
                     if (playing) "暂停" else "播放", toggle)
                 WallButton(Icons.Rounded.SkipNext, "下一首", next)
             } else {
-                Text("${index + 1}  /  $count", color = if (jade) pine else Color(0xFFCCD3DE), fontSize = 13.sp,
+                Text("${index + 1}  /  $count", color = cd?.textSecondary ?: if (jade) pine else Color(0xFFCCD3DE), fontSize = 13.sp,
                     modifier = Modifier.padding(end = 14.dp))
             }
         }
@@ -158,7 +159,14 @@ internal fun AlbumWall(
             val stride = with(density) { (size * 0.54f).toPx() }
             val center = if (jade) height * 0.53f else if (wide) height * 0.50f else height * 0.46f
             val floor = center + size * 0.45f
-            if (jade) {
+            if (cd != null) {
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                    listOf(cd.surfaceCard, cd.surfaceCanvas, cd.chipContainer))).drawBehind {
+                    val y = floor.toPx()
+                    drawRect(cd.glassBorder, Offset(0f, y), Size(this.size.width, 1.dp.toPx()))
+                    drawRect(cd.surfaceCard, Offset(0f, y + 1.dp.toPx()), Size(this.size.width, 3.dp.toPx()))
+                })
+            } else if (jade) {
                 Landscape(Modifier.matchParentSize().graphicsLayer(), portrait = !wide)
                 Mist(weather, Modifier.matchParentSize())
             } else Box(Modifier.fillMaxSize().graphicsLayer().background(
@@ -214,7 +222,7 @@ internal fun AlbumWall(
                 }
             }
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(footer + size * 0.12f)
-                .background(Brush.verticalGradient(0f to Color.Transparent, 0.66f to if (jade) paper else Color.Black)))
+                .background(Brush.verticalGradient(0f to Color.Transparent, 0.66f to (cd?.surfaceCanvas ?: if (jade) paper else Color.Black))))
             val waterline = if (wide) ((center + size * 0.58f) / maxHeight).coerceIn(0.74f, 0.84f) else 0.86f
             Water(weather, Modifier.matchParentSize(), level = waterline)
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -225,9 +233,9 @@ internal fun AlbumWall(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 if (count > 1) WallButton(Icons.Rounded.ChevronLeft, "上一张专辑") { step(-1) }
                 Column(Modifier.weight(1f).clickable(enabled = !locked) { showTracks() }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(album.title, color = if (jade) pine else Color.White, fontWeight = FontWeight.Bold,
+                    Text(album.title, color = cd?.textPrimary ?: if (jade) pine else Color.White, fontWeight = FontWeight.Bold,
                         fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${album.artist}  ·  ${album.tracks.size} 首", color = if (jade) pine else Color(0xFFBABDC6),
+                    Text("${album.artist}  ·  ${album.tracks.size} 首", color = cd?.textSecondary ?: if (jade) pine else Color(0xFFBABDC6),
                         fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (count > 1) WallButton(Icons.Rounded.ChevronRight, "下一张专辑") { step(1) }
@@ -314,7 +322,7 @@ private fun WallSlot(
             enabled = !locked,
             onClickLabel = if (role == 0) "翻转封面选歌" else "居中专辑"
         ) { onSlot.value(slot) }, role)
-        Box(Modifier.fillMaxWidth().offset(y = size + 1.dp).height(size * 0.36f).clipToBounds()
+        if (!LenoTheme.colors.isDaylight) Box(Modifier.fillMaxWidth().offset(y = size + 1.dp).height(size * 0.36f).clipToBounds()
             .then(if (jade) Modifier.waterReflection() else Modifier)) {
             Box(Modifier.requiredSize(size).align(Alignment.Center).offset(y = size * 0.32f)
                 .graphicsLayer { scaleY = -1f }.clearAndSetSemantics { }) {
@@ -339,6 +347,7 @@ private fun Modifier.waterReflection() = graphicsLayer {
 
 @Composable
 private fun WallButton(icon: ImageVector, label: String, click: () -> Unit) {
+    if (LenoTheme.colors.isDaylight) return IconButton(onClick = click) { Icon(icon, label, tint = LenoTheme.colors.textPrimary) }
     if (LenoTheme.colors.isTape) return TapeKey(label, click, icon)
     if (LenoTheme.colors.isJade) return JadeKey(label, click, icon, pale =
         icon == Icons.Rounded.ChevronLeft || icon == Icons.Rounded.ChevronRight)
@@ -389,11 +398,13 @@ private fun Sleeve(album: AlbumGroup, art: Painter?, modifier: Modifier, offset:
 private fun WallTrackList(album: AlbumGroup, current: SongTrack?, playing: Boolean, flipBack: () -> Unit, select: (Int) -> Unit) {
     val jade = LenoTheme.colors.isJade
     val classic = LenoTheme.colors.isClassic
-    val primary = if (jade) pine else Color.White
-    val secondary = if (jade) JadeColors.textSecondary else Color(0xFFBEC4CF)
-    val highlight = if (LenoTheme.colors.isTape) tapeOrange else if (jade) cinnabar else wallLight
+    val cd = LenoTheme.colors.takeIf { it.isDaylight }
+    val primary = cd?.textPrimary ?: if (jade) pine else Color.White
+    val secondary = cd?.textSecondary ?: if (jade) JadeColors.textSecondary else Color(0xFFBEC4CF)
+    val highlight = cd?.accentText ?: if (LenoTheme.colors.isTape) tapeOrange else if (jade) cinnabar else wallLight
     val shape = RoundedCornerShape(if (jade) 2.dp else if (classic) 9.dp else 18.dp)
     val frame = when {
+        cd != null -> Modifier.background(cd.surfaceCard).border(1.dp, cd.hairline, shape)
         LenoTheme.colors.isTape -> Modifier.background(TapeColors.surfaceCanvas).border(1.dp, tapeOrange, shape)
         jade -> Modifier.mount(4.dp).silk()
         classic -> Modifier.background(Color(0xFF141519))
@@ -403,6 +414,7 @@ private fun WallTrackList(album: AlbumGroup, current: SongTrack?, playing: Boole
     }
     Column(Modifier.fillMaxSize().shadow(12.dp, shape).clip(shape).then(frame)) {
         val header = when {
+            cd != null -> Modifier.background(cd.surfaceElevated)
             LenoTheme.colors.isTape -> Modifier.tapeMetal()
             classic -> Modifier.background(wallChrome)
             jade -> Modifier.silk(true)
@@ -423,7 +435,7 @@ private fun WallTrackList(album: AlbumGroup, current: SongTrack?, playing: Boole
                 Icon(Icons.Rounded.FlipToFront, "翻回封面", tint = primary)
             }
         }
-        HorizontalDivider(color = if (jade) gold else Color(0xFF41444B))
+        HorizontalDivider(color = cd?.hairline ?: if (jade) gold else Color(0xFF41444B))
         LazyColumn(Modifier.weight(1f)) {
             itemsIndexed(album.tracks, key = { _, t -> t.localPath }) { i, track ->
                 val active = track.localPath == current?.localPath
@@ -443,7 +455,7 @@ private fun WallTrackList(album: AlbumGroup, current: SongTrack?, playing: Boole
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(track.durationText, color = secondary, fontSize = 13.sp)
                 }
-                HorizontalDivider(color = if (jade) JadeColors.hairline else Color(0xFF2A2D34))
+                HorizontalDivider(color = cd?.hairline ?: if (jade) JadeColors.hairline else Color(0xFF2A2D34))
             }
         }
     }

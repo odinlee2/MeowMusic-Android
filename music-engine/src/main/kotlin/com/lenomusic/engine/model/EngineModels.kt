@@ -88,7 +88,10 @@ data class SongTrack(
     val discNumber: Int = 0,
     val trackNumber: Int = 0,
     // Flat position in the source's album listing, independent of playlist numbering.
-    val albumPosition: Int = 0
+    val albumPosition: Int = 0,
+    val releaseYear: Int = 0,
+    @kotlinx.serialization.Transient val manualRank: Int = 0,
+    val discoveryItem: com.lenomusic.engine.playlist.ImportTrackItem? = null
 ) {
     val uniqueKey: String get() = "${source.id}:$id"
 

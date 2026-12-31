@@ -1,7 +1,11 @@
 package com.lenomusic.android
 
 import com.lenomusic.android.data.AppStyle
+import com.lenomusic.android.ui.theme.advanceReel
 import com.lenomusic.android.ui.screens.LibrarySort
+import com.lenomusic.android.ui.screens.Workspace
+import com.lenomusic.android.ui.screens.workspaceFor
+import com.lenomusic.android.ui.screens.albumColumns
 import com.lenomusic.android.ui.screens.libraryResults
 import com.lenomusic.android.ui.screens.wallIndex
 import com.lenomusic.android.ui.screens.wallTarget
@@ -16,6 +20,34 @@ class PlayerAndLibraryTest {
     private val b = SongTrack("2", "River", "Winter", album = "Night", ext = "flac", durationSec = 150, sizeBytes = 20)
     private val c = SongTrack("3", "Coast", "Summer", album = "Ocean", ext = "wav", durationSec = 200, sizeBytes = 30)
     private val tracks = listOf(a, b, c)
+
+    @Test fun aFullReelTurnsSlowerAndSpeedIsIndependentOfFrameRate() {
+        val full = advanceReel(0f, 64L, 1f)
+        val empty = advanceReel(0f, 64L, 0f)
+        assertTrue(full > 0f && empty > full)
+        assertEquals(full, advanceReel(advanceReel(0f, 32L, 1f), 32L, 1f), .001f)
+    }
+
+    @Test fun reelWrapsAndBoundsCatchUpAfterStalls() {
+        assertEquals(1f, advanceReel(359f, 10L, 0f), .001f)
+        assertEquals(30f, advanceReel(30f, -1L, .5f), 0f)
+        assertEquals(advanceReel(30f, 80L, .5f), advanceReel(30f, 20000L, .5f), 0f)
+    }
+
+    @Test fun tabletLayoutKeepsNarrowWindowsSinglePane() {
+        assertEquals(Workspace.Rail, workspaceFor(692, 1105))
+        assertEquals(Workspace.Dual, workspaceFor(1105, 692))
+        assertEquals(Workspace.Phone, workspaceFor(1105, 412))
+        assertEquals(Workspace.Phone, workspaceFor(510, 692))
+        assertEquals(Workspace.Rail, workspaceFor(850, 620))
+    }
+
+    @Test fun albumGridFitsTheBrowserAfterRailAndPlayer() {
+        assertEquals(2, albumColumns(390))
+        assertEquals(3, albumColumns(692 - 89))
+        assertEquals(3, albumColumns(1105 - 90 - 431))
+        assertEquals(5, albumColumns(1105 - 89))
+    }
 
     @Test fun oldThemePreferenceSurvivesUpgrade() {
         assertEquals(AppStyle.CLASSIC, AppStyle.fromPreference(null, true))

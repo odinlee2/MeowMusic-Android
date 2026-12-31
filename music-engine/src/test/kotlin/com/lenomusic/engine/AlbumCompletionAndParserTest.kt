@@ -104,7 +104,7 @@ class AlbumCompletionAndParserTest {
     }
 
     @Test
-    fun albumGroupingMergesPackagingEditionsButKeepsLiveSeparate() {
+    fun albumGroupingKeepsEditionsAndLiveSeparate() {
         val tracks = listOf(
             SongTrack(id = "1", name = "晴天", artist = "周杰伦", album = "叶惠美", source = SourceId.KUWO, ext = "flac", sizeBytes = 40_000_000),
             SongTrack(id = "2", name = "以父之名", artist = "周杰伦", album = "叶惠美 (精装版)", source = SourceId.NETEASE, ext = "flac", sizeBytes = 35_000_000),
@@ -112,10 +112,8 @@ class AlbumCompletionAndParserTest {
             SongTrack(id = "4", name = "晴天 (Live)", artist = "周杰伦", album = "叶惠美 (Live)", source = SourceId.KUWO, ext = "flac", sizeBytes = 38_000_000)
         )
         val groups = TrackClassifier.groupByAlbum(tracks)
-        assertEquals(2, groups.size)
-        assertEquals("叶惠美", groups[0].title)
-        assertEquals(3, groups[0].tracks.size)
-        assertEquals("叶惠美 (Live)", groups[1].title)
-        assertEquals(1, groups[1].tracks.size)
+        assertEquals(4, groups.size)
+        assertEquals(tracks.map { it.album }.toSet(), groups.map { it.title }.toSet())
+        assertEquals(listOf(1, 1, 1, 1), groups.map { it.tracks.size })
     }
 }

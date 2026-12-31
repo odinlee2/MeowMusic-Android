@@ -39,6 +39,17 @@ class BitPerfectMatcherTest {
     }
 
     @Test
+    fun sampleRateLabelUsesTheSameDecimalSeparatorAcrossLocales() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals("44.1 kHz", AudioPathSnapshot.formatKhz(44_100))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
+    @Test
     fun formatsKhzCleanly() {
         assertEquals("44.1 kHz", AudioPathSnapshot.formatKhz(44_100))
         assertEquals("96 kHz", AudioPathSnapshot.formatKhz(96_000))

@@ -25,7 +25,8 @@ enum class AppStyle(val key: String, val label: String) {
     MODERN("modern", "现代简约"),
     CLASSIC("classic", "经典拟物"),
     JADE("jade", "青山听雨"),
-    WALKMAN("walkman", "经典随身听");
+    WALKMAN("walkman", "经典随身听"),
+    DAYLIGHT("daylight", "白昼 · CD");
 
     companion object {
         fun fromPreference(key: String?, legacyClassic: Boolean?) =

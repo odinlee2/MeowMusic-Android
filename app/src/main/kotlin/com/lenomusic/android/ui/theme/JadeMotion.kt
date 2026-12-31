@@ -1,12 +1,6 @@
 package com.lenomusic.android.ui.theme
 
-import android.animation.ValueAnimator
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Bitmap
-import android.os.PowerManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,13 +21,9 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -49,38 +39,15 @@ private val LocalWeather = compositionLocalOf<Weather?> { null }
 @Composable
 internal fun JadeSurface(
     modifier: Modifier, scene: JadeScene?, mist: Boolean, water: Boolean,
+    split: Boolean = false,
     content: @Composable BoxWithConstraintsScope.() -> Unit
 ) {
     val allowed = scene != null && (mist || water) && motionAllowed()
     BoxWithConstraints(modifier) {
         // A tablet can show the library and its player simultaneously.
-        val split = maxWidth >= 600.dp && maxHeight >= 560.dp
         val weather = if (allowed) Weather(scene, mist, water, split) else null
         CompositionLocalProvider(LocalWeather provides weather) { content() }
     }
-}
-
-@Composable
-private fun motionAllowed(): Boolean {
-    val context = LocalContext.current
-    var enabled by remember { mutableStateOf(false) }
-    LifecycleResumeEffect(context) {
-        val power = context.getSystemService(PowerManager::class.java)
-        fun refresh() {
-            enabled = power?.isPowerSaveMode != true && ValueAnimator.areAnimatorsEnabled()
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = refresh()
-        }
-        ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED)
-        refresh()
-        onPauseOrDispose {
-            context.unregisterReceiver(receiver)
-            enabled = false
-        }
-    }
-    return enabled && LocalWindowInfo.current.isWindowFocused
 }
 
 private val clouds by lazy {

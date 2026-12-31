@@ -61,7 +61,8 @@ data class PlaybackUiState(
 class PlaybackController(
     private val context: Context,
     private val http: EngineHttpClient,
-    private val lyricFetcher: LyricFetcher
+    private val lyricFetcher: LyricFetcher,
+    private val resolveDiscovery: suspend (com.lenomusic.engine.playlist.ImportTrackItem) -> SongTrack? = { null }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -95,6 +96,8 @@ class PlaybackController(
     }
 
     var onTrackPlayed: ((SongTrack) -> Unit)? = null
+    private var halfwaySession = -1L
+    var onTrackHalfway: ((SongTrack) -> Unit)? = null
     var onTrackCompleted: ((SongTrack) -> Unit)? = null
     var onTrackSkipped: ((SongTrack) -> Unit)? = null
 
@@ -198,6 +201,10 @@ class PlaybackController(
                     _state.update {
                         it.copy(positionMs = pos, durationMs = dur, bufferedFraction = maxOf(pct, it.progressFraction))
                     }
+                    if (player.isPlaying && dur > 0 && pos >= dur / 2 && halfwaySession != playSessionSeq.get()) {
+                        halfwaySession = playSessionSeq.get()
+                        state.value.currentTrack?.let { onTrackHalfway?.invoke(it) }
+                    }
                     if (player.isPlaying && kotlin.math.abs(pos - lastSaved) >= 5000L) checkpoint()
                     if (nextJob == null && !completed && player.isPlaying && dur > 0 && dur - pos <= 20_000L) {
                         prepareNext(allowOnline = prebufferOnline)
@@ -264,7 +271,11 @@ class PlaybackController(
             connect()
             return
         }
-        loadLyricsFor(track, lyricMode, session)
+        if (track.discoveryItem == null) loadLyricsFor(track, lyricMode, session)
+        else {
+            lyricJob?.cancel()
+            _state.update { it.copy(lyricLoading = false, lyricDocument = LyricDocument()) }
+        }
         resolveJob = scope.launch {
             val ready = prepareItem(track, allowOnline = true)
             if (session != playSessionSeq.get()) return@launch
@@ -274,6 +285,7 @@ class PlaybackController(
             }
             val player = controller ?: return@launch
             _state.update { it.copy(order = it.order.resolved(ready.track)) }
+            if (track.discoveryItem != null) loadLyricsFor(ready.track, lyricMode, session)
             activeId = ready.item.mediaId
             player.setMediaItem(ready.item, state.value.positionMs)
             player.prepare()
@@ -309,10 +321,16 @@ class PlaybackController(
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private suspend fun prepareItem(track: SongTrack, allowOnline: Boolean): Prepared? {
+    private suspend fun prepareItem(entry: SongTrack, allowOnline: Boolean): Prepared? {
         val id = "meow-${++serial}"
         return withContext(Dispatchers.IO) {
             try {
+                val pending = entry.discoveryItem
+                val track = when {
+                    pending == null -> entry
+                    !allowOnline -> return@withContext null
+                    else -> resolveDiscovery(pending) ?: return@withContext null
+                }
                 val local = track.localPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
                 val effective = when {
                     local != null -> track
@@ -395,7 +413,7 @@ class PlaybackController(
 
     private fun recordSkip() {
         val st = state.value
-        if (activeId != null && st.positionMs < 20_000L && st.durationMs > 30_000L) {
+        if (activeId != null && st.positionMs < 15_000L && st.durationMs > 30_000L) {
             st.currentTrack?.let { onTrackSkipped?.invoke(it) }
         }
     }

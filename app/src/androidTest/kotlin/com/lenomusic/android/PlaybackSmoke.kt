@@ -42,6 +42,10 @@ import java.util.concurrent.TimeUnit
 /** Run with adb shell am instrument -w com.lenomusic.android.test/com.lenomusic.android.PlaybackSmoke */
 class PlaybackSmoke : Instrumentation() {
     private var albumName = ""
+    private var albumCheck = false
+    private var discover = false
+    private var tablet = false
+    private var cd = false
     private var tape = false
     private var usbPreview = false
     private var scroll = false
@@ -55,6 +59,10 @@ class PlaybackSmoke : Instrumentation() {
 
     override fun onCreate(arguments: Bundle?) {
         albumName = arguments?.getString("album").orEmpty()
+        albumCheck = arguments?.getString("preview") == "albumcheck"
+        discover = arguments?.getString("preview") == "discover"
+        tablet = arguments?.getString("preview") == "tablet"
+        cd = arguments?.getString("preview") == "cd"
         tape = arguments?.getString("preview") == "tape"
         usbPreview = arguments?.getString("preview") == "usb"
         scroll = arguments?.getString("preview") == "scroll"
@@ -100,11 +108,15 @@ class PlaybackSmoke : Instrumentation() {
             })
             return
         }
-        if (motion || flip || scroll || usbPreview || tape) {
+        if (motion || flip || scroll || usbPreview || cd || tape || tablet || discover || albumCheck) {
             val result = runCatching {
                 val activity = portraitActivity(app)
                 try {
-                    if (tape) previewTape(app, activity) { lastActivity ?: activity }
+                    if (albumCheck) previewAlbumCheck(app, activity)
+                    else if (discover) previewDiscovery(activity)
+                    else if (tablet) previewTablet(app, activity) { lastActivity ?: activity }
+                    else if (cd) previewDaylight(app, activity) { lastActivity ?: activity }
+                    else if (tape) previewTape(app, activity) { lastActivity ?: activity }
                     else if (usbPreview) previewUsb(activity)
                     else if (scroll) measureScroll(app, activity) { lastActivity ?: activity }
                     else if (flip) previewFlip(app, activity) { lastActivity ?: activity }

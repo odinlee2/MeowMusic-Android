@@ -39,7 +39,8 @@ data class LenoExtendedColors(
     val isDark: Boolean,
     val isClassic: Boolean = false,
     val isJade: Boolean = false,
-    val isTape: Boolean = false
+    val isTape: Boolean = false,
+    val isDaylight: Boolean = false
 ) {
     val usesBar get() = isClassic || isJade || isTape
 }
@@ -170,6 +171,7 @@ fun LenoMusicTheme(
     content: @Composable () -> Unit
 ) {
     val ext = when {
+        style == AppStyle.DAYLIGHT -> daylightColors(darkTheme)
         style == AppStyle.CLASSIC -> ClassicColors
         style == AppStyle.WALKMAN -> TapeColors
         style == AppStyle.JADE -> JadeColors
@@ -206,7 +208,7 @@ fun LenoMusicTheme(
         )
     }
 
-    val scheme = if (ext.isTape) m3Scheme.copy(
+    val scheme = if (ext.isTape || ext.isDaylight) m3Scheme.copy(
         primaryContainer = ext.surfaceElevated, onPrimaryContainer = ext.accentText,
         secondaryContainer = ext.chipContainer, onSecondaryContainer = ext.textPrimary,
         surfaceContainer = ext.surfaceCard, surfaceContainerHigh = ext.surfaceElevated
@@ -216,9 +218,17 @@ fun LenoMusicTheme(
         onSecondaryContainer = Color(0xFF123B6B),
         surfaceContainer = Color(0xFFF4F6F9)
     ) else m3Scheme
+    // Dialogs, menus and sheets should inherit the active skin, including dark mode.
+    val surfaces = scheme.copy(
+        surfaceContainerLow = ext.surfaceCard,
+        surfaceContainerHigh = ext.surfaceCard,
+        surfaceContainerHighest = ext.surfaceElevated,
+        onSurface = ext.textPrimary, onSurfaceVariant = ext.textSecondary,
+        outlineVariant = ext.hairline
+    )
     CompositionLocalProvider(LocalLenoColors provides ext) {
         MaterialTheme(
-            colorScheme = scheme,
+            colorScheme = surfaces,
             typography = if (ext.isJade) JadeTypography else LenoTypography,
             content = content
         )

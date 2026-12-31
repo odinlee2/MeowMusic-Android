@@ -24,8 +24,8 @@ android {
         applicationId = "com.lenomusic.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "2.5.0"
+        versionCode = 29
+        versionName = "2.7.0"
 
         testInstrumentationRunner = "com.lenomusic.android.PlaybackSmoke"
     }

@@ -238,6 +238,9 @@ object NeteaseSource : MusicSourceAdapter {
             val root = json.parseToJsonElement(resp.bodyText).jsonObject
             val albObj = root["album"] as? JsonObject
             val albName = albObj?.get("name")?.jsonPrimitive?.contentOrNull?.ifBlank { albumNameHint } ?: albumNameHint
+            val year = albObj?.get("publishTime")?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }?.let {
+                java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.of("Asia/Shanghai")).year
+            } ?: 0
             val albPic = coverWithSize(albObj?.get("picUrl")?.jsonPrimitive?.contentOrNull.orEmpty(), 500)
             val songs = root["songs"] as? JsonArray ?: return emptyList()
             for (elem in songs) {
@@ -261,6 +264,9 @@ object NeteaseSource : MusicSourceAdapter {
                     artist = artist,
                     album = alObj?.get("name")?.jsonPrimitive?.contentOrNull?.ifBlank { albName } ?: albName,
                     albumId = aid,
+                    releaseYear = year,
+                    trackNumber = s["no"]?.jsonPrimitive?.intOrNull ?: 0,
+                    discNumber = s["cd"]?.jsonPrimitive?.contentOrNull?.removePrefix("CD")?.trim()?.toIntOrNull() ?: 0,
                     durationSec = (durMs / 1000L).toInt(),
                     source = SourceId.NETEASE,
                     coverUrl = songPic,

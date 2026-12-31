@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -145,7 +144,8 @@ fun NowPlayingView(
     onMove: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
     onKeepCurrent: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    playerVisible: Boolean = true
 ) {
     val track = playback.currentTrack ?: return
     var showLyricsFull by rememberSaveable { mutableStateOf(false) }
@@ -155,7 +155,7 @@ fun NowPlayingView(
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    val useDeck = LenoTheme.colors.usesBar
+    val useDeck = LenoTheme.colors.usesBar || LenoTheme.colors.isDaylight
     val playerAccent = Color(0xFFFF5C82)
     val keyColor = Color.White
     val stageGradient = Brush.verticalGradient(
@@ -174,7 +174,7 @@ fun NowPlayingView(
             { showLyricsFull = !showLyricsFull }, onCycleLyricMode, { onToggleFavorite(track) },
             { onDownloadCurrent(track) }, { onInspectTrack(track) }, { showQueueSheet = true },
             { showSignalPathSheet = true }, onSetCurrentVolume, modifier,
-            motionVisible = !showSignalPathSheet && !showQueueSheet
+            motionVisible = playerVisible && !showSignalPathSheet && !showQueueSheet
         )
     } else Box(
         modifier = modifier
@@ -297,9 +297,9 @@ fun NowPlayingView(
                         .fillMaxWidth()
                 )
             } else {
-                // Artwork Hero Stage
+                // The pane can be much wider than the remaining space above the transport.
                 Spacer(Modifier.height(12.dp))
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -307,8 +307,7 @@ fun NowPlayingView(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.86f)
-                            .aspectRatio(1f)
+                            .size(minOf(maxWidth * .86f, maxHeight))
                             .clip(RoundedCornerShape(LenoRadii.heroArt))
                             .background(Color.White.copy(alpha = 0.08f))
                             .clickable { showLyricsFull = true },
@@ -321,6 +320,8 @@ fun NowPlayingView(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                        } else if (!showDismissHeader) {
+                            TabletSleeve(track.album.ifBlank { track.name })
                         } else {
                             Icon(
                                 Icons.Rounded.MusicNote,
@@ -616,7 +617,8 @@ fun NowPlayingView(
     }
 
     if (showSignalPathSheet) {
-        ModalBottomSheet(onDismissRequest = { showSignalPathSheet = false }) {
+        ModalBottomSheet(onDismissRequest = { showSignalPathSheet = false },
+            containerColor = LenoTheme.colors.surfaceCard) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -636,7 +638,7 @@ fun NowPlayingView(
                     text = audioPath.outputMode.label,
                     style = MaterialTheme.typography.labelLarge,
                     color = if (isPureOrExclusive) {
-                        Color(0xFF30D158)
+                        LenoTheme.colors.signalSuccess
                     } else {
                         MaterialTheme.colorScheme.secondary
                     }
@@ -840,7 +842,7 @@ internal fun SynchronizedLyricStage(
     modifier: Modifier = Modifier
 ) {
     val jade = LenoTheme.colors.isJade
-    val textInk = if (jade) pine else Color.White
+    val textInk = if (LenoTheme.colors.isDaylight) LenoTheme.colors.textPrimary else if (jade) pine else Color.White
     if (isLoading || lines.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             if (isLoading) CircularProgressIndicator(color = textInk.copy(alpha = 0.8f))
@@ -863,7 +865,7 @@ internal fun SynchronizedLyricStage(
     LaunchedEffect(active, lines, browsing, dragging, lyricMode) {
         if (!browsing && !dragging) list.animateScrollToItem(active.coerceAtLeast(0))
     }
-    val accent = if (LenoTheme.colors.isTape) LenoTheme.colors.accentText else if (jade) Color(0xFF005740) else if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
+    val accent = if (LenoTheme.colors.isTape || LenoTheme.colors.isDaylight) LenoTheme.colors.accentText else if (jade) Color(0xFF005740) else if (LenoTheme.colors.isClassic) Color(0xFF9BDBFF) else Color(0xFFFFA5B8)
     BoxWithConstraints(modifier) {
         val pad = (maxHeight * 0.46f - 22.dp).coerceAtLeast(0.dp)
         LazyColumn(
@@ -897,7 +899,7 @@ internal fun SynchronizedLyricStage(
                     if (current && !translated && line.words.isNotEmpty() && text.isNotEmpty()) {
                         TimedLyric(text, line, positionMs, accent)
                     } else {
-                        Text(text, color = if (jade && current) accent else textInk, fontWeight = FontWeight.Bold,
+                        Text(text, color = if ((jade || LenoTheme.colors.isDaylight) && current) accent else textInk, fontWeight = FontWeight.Bold,
                             textAlign = if (jade) androidx.compose.ui.text.style.TextAlign.Center else null,
                             fontSize = 22.sp, lineHeight = 30.sp)
                     }
@@ -911,7 +913,7 @@ internal fun SynchronizedLyricStage(
         }
         if (browsing) {
             TextButton(onClick = { browsing = false }, modifier = Modifier.align(Alignment.BottomEnd)
-                .background(if (jade) paper else Color(0xDC15171B), RoundedCornerShape(20.dp))) {
+                .background(if (LenoTheme.colors.isDaylight) LenoTheme.colors.surfaceCard else if (jade) paper else Color(0xDC15171B), RoundedCornerShape(20.dp))) {
                 Text("回到当前句", color = accent)
             }
         } else if (gap != LyricGapStage.NONE) {
@@ -942,7 +944,7 @@ private fun TimedLyric(text: String, line: LyricLine, position: Long, accent: Co
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
     Box {
         Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold,
-            textAlign = align, color = if (jade) Color(0xFF82796B) else Color.White.copy(alpha = 0.52f), onTextLayout = { layout = it })
+            textAlign = align, color = if (LenoTheme.colors.isDaylight) LenoTheme.colors.textSecondary else if (jade) Color(0xFF82796B) else Color.White.copy(alpha = 0.52f), onTextLayout = { layout = it })
         Text(text, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, textAlign = align, color = accent,
             modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
                 val result = layout ?: return@drawWithContent
@@ -970,7 +972,7 @@ private fun BreathingGapIndicator(
     label: String,
     modifier: Modifier = Modifier
 ) {
-    val dot = if (LenoTheme.colors.isJade) pine else Color.White
+    val dot = if (LenoTheme.colors.isDaylight) LenoTheme.colors.accentText else if (LenoTheme.colors.isJade) pine else Color.White
     val transition = rememberInfiniteTransition(label = "gap_dots")
     val a1 by transition.animateFloat(
         initialValue = 0.25f, targetValue = 0.95f,

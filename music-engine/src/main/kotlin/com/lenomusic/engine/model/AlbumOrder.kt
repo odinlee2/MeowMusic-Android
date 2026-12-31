@@ -33,6 +33,12 @@ object AlbumOrder {
     }
 
     fun sorted(tracks: List<SongTrack>): List<SongTrack> {
+        val automatic = autoSorted(tracks)
+        if (tracks.none { it.manualRank > 0 }) return automatic
+        return automatic.sortedBy { if (it.manualRank > 0) it.manualRank else Int.MAX_VALUE }
+    }
+
+    private fun autoSorted(tracks: List<SongTrack>): List<SongTrack> {
         // A flattened source position cannot be compared directly to a disc-relative number.
         val multi = tracks.any { it.discNumber > 1 }
         if (multi && tracks.any { it.trackNumber <= 0 || it.discNumber <= 0 } &&
@@ -48,6 +54,7 @@ object AlbumOrder {
     }
 
     fun label(track: SongTrack): String = when {
+        track.manualRank > 0 -> track.manualRank.toString().padStart(2, '0')
         track.trackNumber > 0 && track.discNumber > 0 -> "${track.discNumber}-${track.trackNumber.toString().padStart(2, '0')}"
         track.trackNumber > 0 -> track.trackNumber.toString().padStart(2, '0')
         track.albumPosition > 0 -> track.albumPosition.toString().padStart(2, '0')

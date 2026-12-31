@@ -70,6 +70,7 @@ class PlayerWidget : AppWidgetProvider() {
                 setInt(R.id.widget_root, "setBackgroundResource", when (style) {
                     AppStyle.CLASSIC -> R.drawable.widget_steel
                     AppStyle.WALKMAN -> R.drawable.widget_tape
+                    AppStyle.DAYLIGHT -> R.drawable.widget_daylight
                     AppStyle.JADE -> R.drawable.widget_jade
                     AppStyle.MODERN -> R.drawable.widget_ink
                 })

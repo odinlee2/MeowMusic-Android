@@ -659,7 +659,7 @@ fun DownloadsScreen(
 
     // Folder Organization Mode Sheet (分类整理下载选择器 + 一键整理已有文件)
     if (showFolderModeSheet) {
-        ModalBottomSheet(onDismissRequest = { showFolderModeSheet = false }) {
+        ModalBottomSheet(onDismissRequest = { showFolderModeSheet = false }, containerColor = colors.surfaceCard) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
