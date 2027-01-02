@@ -6,6 +6,7 @@ import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
 import com.lenomusic.engine.net.EngineHttpClient
 import com.lenomusic.engine.sources.SourceRegistry
+import com.lenomusic.engine.sources.MusicSourceAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -27,6 +28,8 @@ data class AlbumCompletionState(
     val probedCount: Int = 0,
     val probeTotal: Int = 0,
     val tracks: List<SongTrack> = emptyList(),
+    val catalog: List<SongTrack> = emptyList(),
+    val hasOfficialList: Boolean = false,
     val alternatesByKey: Map<String, List<SongTrack>> = emptyMap(),
     val totalOfficialTracks: Int = 0,
     val unavailableCount: Int = 0,
@@ -40,7 +43,8 @@ data class AlbumCompletionState(
  * fast-source priority order, and deduplicates across platforms picking the highest quality.
  */
 class AlbumCompletionEngine(
-    private val http: EngineHttpClient = EngineHttpClient()
+    private val http: EngineHttpClient = EngineHttpClient(),
+    private val adapterFor: (SourceId) -> MusicSourceAdapter = SourceRegistry::get
 ) {
     private val sourcePriorityOrder = listOf(
         SourceId.KUWO,
@@ -125,7 +129,7 @@ class AlbumCompletionEngine(
                 sourcesToDiscover.map { src ->
                     async(Dispatchers.IO) {
                         val aid = runCatching {
-                            SourceRegistry.get(src).findAlbumId(http, albumTitle, artistName)
+                            adapterFor(src).findAlbumId(http, albumTitle, artistName)
                         }.getOrDefault("")
                         src to aid
                     }
@@ -143,7 +147,7 @@ class AlbumCompletionEngine(
             albumIdBySource.entries.map { (src, aid) ->
                 async(Dispatchers.IO) {
                     val tracks = runCatching {
-                        SourceRegistry.get(src).fetchAlbumTracks(http, aid, albumTitle, artistName)
+                        adapterFor(src).fetchAlbumTracks(http, aid, albumTitle, artistName)
                     }.getOrDefault(emptyList())
                     src to tracks.mapIndexed { i, track -> track.copy(albumPosition = i + 1) }
                 }
@@ -202,7 +206,7 @@ class AlbumCompletionEngine(
         val totalSlots = slotGrouping.items.size
         val slotMembers = Array(totalSlots) { idx ->
             val item = slotGrouping.items[idx]
-            (listOf(item.primary) + item.alternates).toMutableList()
+            (listOf(item.primary) + item.alternates).distinctBy { it.uniqueKey }.toMutableList()
         }
 
         // Identify slots that still need probing (no downloadable track yet, or only non-lossless when a lossless-capable source hasn't been probed)
@@ -214,15 +218,20 @@ class AlbumCompletionEngine(
         }
 
         fun buildState(probed: Int, total: Int, done: Boolean): AlbumCompletionState {
+            val catalog = mutableListOf<SongTrack>()
             val resolvedPlayable = mutableListOf<DeduplicatedSearchItem>()
             var unavailable = 0
             for (members in slotMembers) {
                 val playable = members.filter { it.isDownloadable }
                 if (playable.isEmpty()) {
-                    unavailable++
+                    val pending = members.firstOrNull { it.probeState == ProbeState.PROBING }
+                    if (pending == null) unavailable++
+                    catalog += pending ?: members.first()
                 } else {
                     val slotRes = SearchResultDeduper.dedupe(playable)
-                    slotRes.items.firstOrNull()?.let { resolvedPlayable += it }
+                    val best = slotRes.items.first()
+                    resolvedPlayable += best
+                    catalog += best.primary
                 }
             }
             return AlbumCompletionState(
@@ -234,6 +243,8 @@ class AlbumCompletionEngine(
                 probedCount = probed,
                 probeTotal = total,
                 tracks = resolvedPlayable.map { it.primary },
+                catalog = catalog,
+                hasOfficialList = orderedSourceLists.isNotEmpty(),
                 alternatesByKey = resolvedPlayable.associate { it.primary.uniqueKey to it.alternates },
                 totalOfficialTracks = totalSlots,
                 unavailableCount = unavailable
@@ -268,7 +279,7 @@ class AlbumCompletionEngine(
                             if (currentBest != null && currentBest.isLossless) break
 
                             val orig = updatedMembers[mIdx]
-                            val adapter = SourceRegistry.get(orig.source)
+                            val adapter = adapterFor(orig.source)
                             val probed = runCatching {
                                 applyTrialFilter(adapter.probeTrack(http, orig))
                             }.getOrElse {

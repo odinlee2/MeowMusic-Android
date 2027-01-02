@@ -42,7 +42,7 @@ class LyricFetcher(
         private const val KUWO_KEY = "yeelion"
         private const val KUWO_URL = "http://newlyric.kuwo.cn/newlyric.lrc?"
         private const val KUWO_REFERER = "http://www.kuwo.cn/"
-        private const val NETEASE_LYRIC_URL = "https://music.163.com/weapi/song/lyric?csrf_token="
+        private val NETEASE_LYRIC_URL get() = "https://music.163.com" + com.lenomusic.engine.sources.SourceConfig.current["netease_lyric.LYRIC_PATH"]
         private const val KUGOU_KRCS_URL = "https://krcs.kugou.com/search?"
         private const val KUGOU_DL_URL = "https://lyrics.kugou.com/download?"
         private const val QQ_LYRIC_URL = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
@@ -123,6 +123,7 @@ class LyricFetcher(
             SourceId.KUGOU -> fetchKugou(track)
             SourceId.QQ -> fetchQq(track.id, mode)
             SourceId.YINYUEKU -> fetchYinyueku(track.id, mode)
+            SourceId.APPLE_CATALOG, SourceId.MUSICBRAINZ, SourceId.ASSISTANT -> FetchedLyric("")
         }
     }
 

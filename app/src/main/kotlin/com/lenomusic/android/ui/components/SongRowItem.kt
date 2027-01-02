@@ -210,9 +210,9 @@ fun SongRowItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )
-                } else if (track.probeState == ProbeState.NO_LINK) {
+                } else if (track.probeState == ProbeState.NO_LINK || track.probeState == ProbeState.TRIAL_ONLY) {
                     Text(
-                        text = "无可用直链",
+                        text = if (track.probeState == ProbeState.TRIAL_ONLY) "仅试听" else "无可用直链",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.signalDanger
                     )

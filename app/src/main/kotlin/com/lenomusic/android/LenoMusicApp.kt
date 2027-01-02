@@ -27,6 +27,10 @@ import kotlinx.coroutines.launch
 class LenoMusicApp : Application(), ImageLoaderFactory {
     lateinit var httpClient: EngineHttpClient
         private set
+    lateinit var assistant: com.lenomusic.android.data.AssistantSession
+        private set
+    lateinit var sourceUpdates: com.lenomusic.android.data.SourceUpdates
+        private set
     lateinit var database: LocalMusicDatabase
         private set
     lateinit var settingsRepository: SettingsRepository
@@ -76,6 +80,8 @@ class LenoMusicApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         httpClient = EngineHttpClient()
+        assistant = com.lenomusic.android.data.AssistantSession(this, httpClient.okHttp, appScope)
+        sourceUpdates = com.lenomusic.android.data.SourceUpdates(this, httpClient.okHttp, appScope)
         database = LocalMusicDatabase(this)
         settingsRepository = SettingsRepository(this)
         dspRepository = DspRepository(this)

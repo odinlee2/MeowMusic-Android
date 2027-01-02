@@ -19,7 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object YinyuekuSource : MusicSourceAdapter {
     override val sourceId: SourceId = SourceId.YINYUEKU
 
-    const val API_URL = "http://yinyueku.cn/api.php"
+    val API_URL get() = SourceConfig.current["yinyueku.API"]
     private const val SEP = "#"
     private val json = Json { ignoreUnknownKeys = true }
 

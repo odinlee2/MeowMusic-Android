@@ -31,11 +31,11 @@ import kotlin.math.sqrt
 private val shell = Color(0xFF161B21)
 private val ivory = Color(0xFFFFF2D4)
 private val print = Color(0xFF182635)
-private val stripe = Color(0xFFF56524)
 private val bezel = Brush.verticalGradient(listOf(Color(0xFF070B11), Color(0xFF20354C), Color(0xFF7893AD)))
 
 @Composable
-internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean, motionVisible: Boolean) {
+internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean, motionVisible: Boolean,
+                          stock: TapeStock, side: String) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val tall = maxHeight >= 335.dp && maxWidth >= 285.dp
         val width = minOf(maxWidth * .92f, (maxHeight - if (tall) 110.dp else 6.dp).coerceAtLeast(1.dp) * 1.51f, 480.dp)
@@ -51,7 +51,7 @@ internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean, m
             Box(Modifier.fillMaxWidth().aspectRatio(1.51f).background(bezel, RoundedCornerShape(13.dp))
                 .padding(3.dp).background(Color(0xFF05090D), RoundedCornerShape(10.dp)).padding(6.dp),
                 contentAlignment = Alignment.Center) {
-                Cassette(track, progress.coerceIn(0f, 1f), playing && motionVisible && motionAllowed())
+                Cassette(track, progress.coerceIn(0f, 1f), playing && motionVisible && motionAllowed(), stock, side)
             }
             if (tall) Row(Modifier.fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically) {
                 Canvas(Modifier.size(16.dp)) {
@@ -76,25 +76,26 @@ internal fun TapeDeckFace(track: SongTrack, progress: Float, playing: Boolean, m
 }
 
 @Composable
-internal fun TapePreview() {
-    Box(Modifier.widthIn(max = 100.dp).fillMaxWidth().padding(bottom = 15.dp).tapeMetal().padding(3.dp)) {
+internal fun TapePreview(modifier: Modifier = Modifier.widthIn(max = 100.dp).fillMaxWidth().padding(bottom = 15.dp).tapeMetal().padding(3.dp)) {
+    Box(modifier) {
         Cassette(null, .38f, false)
     }
 }
 
 @Composable
-private fun Cassette(track: SongTrack?, progress: Float, playing: Boolean) {
+private fun Cassette(track: SongTrack?, progress: Float, playing: Boolean,
+                     stock: TapeStock = TapeStock.C60, side: String = "A") {
     BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(360f / 230f).clip(RoundedCornerShape(3))) {
         val unit = maxWidth / 360
         Canvas(Modifier.matchParentSize()) {
             scale(size.width / 360f, size.height / 230f, Offset.Zero) {
-                drawShell(progress)
+                drawShell(progress, Color(stock.ink))
             }
         }
         if (track != null && maxWidth > 140.dp) {
             Row(Modifier.offset(unit * 27, unit * 22).size(unit * 306, unit * 46),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("A", Modifier.background(print).padding(horizontal = unit * 7),
+                Text(side, Modifier.background(print).padding(horizontal = unit * 7),
                     color = ivory, fontWeight = FontWeight.Black, fontSize = (unit.value * 22).sp, maxLines = 1)
                 Column(Modifier.weight(1f).padding(horizontal = unit * 9)) {
                     Text(track.name, color = print, fontWeight = FontWeight.Bold, fontSize = (unit.value * 16).sp,
@@ -108,7 +109,7 @@ private fun Cassette(track: SongTrack?, progress: Float, playing: Boolean) {
             }
             Row(Modifier.offset(unit * 26, unit * 154).width(unit * 308),
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                for (label in listOf("TYPE I   •   NORMAL", "C–60")) {
+                for (label in listOf("TYPE I   •   NORMAL", if (stock == TapeStock.DOUBLE) "DOUBLE" else stock.label)) {
                     Text(label, color = print, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
                         fontSize = (unit.value * 12).sp, lineHeight = (unit.value * 15).sp, maxLines = 1)
                 }
@@ -147,7 +148,7 @@ internal fun advanceReel(angle: Float, elapsedMs: Long, fill: Float): Float =
 // Tape cross-sectional area follows elapsed time.
 private fun radius(fraction: Float) = sqrt(27f * 27f + (66f * 66f - 27f * 27f) * fraction)
 
-private fun DrawScope.drawShell(progress: Float) {
+private fun DrawScope.drawShell(progress: Float, stripe: Color) {
     fun plate(color: Color, x: Float, y: Float, w: Float, h: Float, r: Float = 0f) =
         drawRoundRect(color, Offset(x,y), Size(w,h), CornerRadius(r))
     plate(Color(0xFF89929A), 0f, 0f, 360f, 230f, 10f)

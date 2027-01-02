@@ -48,7 +48,7 @@ data class PlayStatEntry(
  * Lightweight WAL-mode SQLite persistence for local tracks, resumable download tasks,
  * download deduplication history, recent search queries, favorites, and local listening taste stats.
  */
-class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusic.db", null, 3) {
+class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusic.db", null, 4) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -157,24 +157,28 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
             createPlayStatsTable(db)
         }
         if (oldVersion < 3) createLibraryIndex(db)
+        else if (oldVersion == 3) {
+            db.execSQL("ALTER TABLE library_index ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE library_index SET added_at = modified")
+        }
     }
 
     private fun createLibraryIndex(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE IF NOT EXISTS library_index (
                 path TEXT PRIMARY KEY, modified INTEGER NOT NULL, signature TEXT NOT NULL,
-                track_json TEXT NOT NULL, language TEXT NOT NULL
+                track_json TEXT NOT NULL, language TEXT NOT NULL, added_at INTEGER NOT NULL
             )"""
         )
     }
 
     internal fun loadLibraryIndex(): List<IndexedSong> = buildList {
-        readableDatabase.rawQuery("SELECT path, modified, signature, track_json, language FROM library_index", null).use { c ->
+        readableDatabase.rawQuery("SELECT path, modified, signature, track_json, language, added_at FROM library_index", null).use { c ->
             while (c.moveToNext()) {
                 val track = decodeTrack(c.getString(3)) ?: continue
                 if (track.localPath != c.getString(0)) continue
                 val language = TrackLanguage.entries.firstOrNull { it.id == c.getString(4) } ?: continue
-                add(IndexedSong(track, language, c.getLong(1), c.getString(2)))
+                add(IndexedSong(track, language, c.getLong(1), c.getString(2), c.getLong(5)))
             }
         }
     }
@@ -183,8 +187,8 @@ class LocalMusicDatabase(context: Context) : SQLiteOpenHelper(context, "lenomusi
         writableDatabase.transaction(exclusive = false) {
             removed.forEach { delete("library_index", "path = ?", arrayOf(it)) }
             for (song in changed) {
-                execSQL("INSERT OR REPLACE INTO library_index(path, modified, signature, track_json, language) VALUES(?,?,?,?,?)",
-                    arrayOf<Any>(song.track.localPath, song.modified, song.signature, json.encodeToString(song.track), song.language.id))
+                execSQL("INSERT OR REPLACE INTO library_index(path, modified, signature, track_json, language, added_at) VALUES(?,?,?,?,?,?)",
+                    arrayOf<Any>(song.track.localPath, song.modified, song.signature, json.encodeToString(song.track), song.language.id, song.addedAt))
             }
         }
     }

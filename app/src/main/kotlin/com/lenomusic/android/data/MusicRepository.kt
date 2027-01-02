@@ -57,6 +57,7 @@ import com.lenomusic.engine.tag.AudioTagPayload
 import com.lenomusic.engine.tag.AudioTagWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -218,7 +219,7 @@ class MusicRepository(
         }
     }
 
-    suspend fun refreshStorageStatus(autoMigrateIfReady: Boolean = true): Int = withContext(Dispatchers.IO) {
+    suspend fun refreshStorageStatus(autoMigrateIfReady: Boolean = true, rescan: Boolean = false): Int = withContext(Dispatchers.IO) {
         val prev = _storageStatus.value
         val nowOk = hasPublicMusicStorageAccess()
         var migrated = 0
@@ -226,7 +227,7 @@ class MusicRepository(
             migrated = migrateLegacyTracksToPublicMusic()
         } else {
             _storageStatus.value = computeStorageStatus()
-            if (prev.usingPublicMusicDir != nowOk) {
+            if (rescan || prev.usingPublicMusicDir != nowOk) {
                 refreshLocalLibrary()
             }
         }
@@ -323,12 +324,23 @@ class MusicRepository(
         scope.launch { checkAlbum(tracks, false) }
     }
 
-    suspend fun checkAlbum(tracks: List<SongTrack>, force: Boolean): AlbumReport? = withContext(Dispatchers.IO) {
+    suspend fun checkAlbum(tracks: List<SongTrack>, force: Boolean, reference: SourceId? = null): AlbumReport? = withContext(Dispatchers.IO) {
         val first = tracks.firstOrNull() ?: return@withContext null
         val key = TrackClassifier.albumKey(first)
         if (!force) AlbumCatalog.trusted(tracks, shelf.catalog(key))?.let { return@withContext it }
-        val candidates = shelf.lookup(tracks, settings.settingsFlow.first().enabledSources)
-        val best = candidates.firstOrNull() ?: return@withContext null
+        val best = if (reference != null) {
+            val session = (context.applicationContext as com.lenomusic.android.LenoMusicApp).assistant
+            run {
+                val converter = if (android.os.Build.VERSION.SDK_INT >= 29)
+                    android.icu.text.Transliterator.getInstance("Simplified-Traditional") else null
+                val catalog = com.lenomusic.engine.sources.ReferenceCatalog(http.okHttp) { text ->
+                    if (android.os.Build.VERSION.SDK_INT >= 29) converter?.transliterate(text) ?: text else text
+                }
+                catalog.lookup(tracks, reference, session.connectedClient())
+            }
+        } else shelf.lookup(tracks, settings.settingsFlow.first().enabledSources).firstOrNull()
+        if (best == null) return@withContext null
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         scanLock.withLock {
             shelf.save(key, best)
             publishShelf()

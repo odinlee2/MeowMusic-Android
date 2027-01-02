@@ -1,0 +1,16 @@
+{
+  "version": "0.3.3",
+  "values": {
+    "kuwo.SEARCH_BASE": "http://www.kuwo.cn/search/searchMusicBykeyWord",
+    "kuwo.SIGNED_URL": "http://nmobi.kuwo.cn/mobi.s?f=web&type=convert_url_with_sign",
+    "netease.SEARCH_PATH": "/weapi/search/get?csrf_token=",
+    "netease.URL_PATH": "/weapi/song/enhance/player/url/v1?csrf_token=",
+    "netease_lyric.LYRIC_PATH": "/weapi/song/lyric?csrf_token=",
+    "kugou.SEARCH_API": "https://mobilecdn.kugou.com/api/v3/search/song?",
+    "kugou.WEB_SEARCH_API": "https://songsearch.kugou.com/song_search_v2?",
+    "kugou.CDN_API": "https://trackercdn.kugou.com/i/v2/",
+    "qq.API": "https://u.y.qq.com/cgi-bin/musicu.fcg",
+    "qq.CV": "13020508",
+    "yinyueku.API": "http://yinyueku.cn/api.php"
+  }
+}

@@ -145,7 +145,8 @@ fun NowPlayingView(
     onRemove: (Int) -> Unit,
     onKeepCurrent: () -> Unit,
     modifier: Modifier = Modifier,
-    playerVisible: Boolean = true
+    playerVisible: Boolean = true,
+    tapeTracks: List<SongTrack> = emptyList()
 ) {
     val track = playback.currentTrack ?: return
     var showLyricsFull by rememberSaveable { mutableStateOf(false) }
@@ -174,6 +175,7 @@ fun NowPlayingView(
             { showLyricsFull = !showLyricsFull }, onCycleLyricMode, { onToggleFavorite(track) },
             { onDownloadCurrent(track) }, { onInspectTrack(track) }, { showQueueSheet = true },
             { showSignalPathSheet = true }, onSetCurrentVolume, modifier,
+            tapeTracks = tapeTracks,
             motionVisible = playerVisible && !showSignalPathSheet && !showQueueSheet
         )
     } else Box(

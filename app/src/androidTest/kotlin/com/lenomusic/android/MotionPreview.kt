@@ -14,6 +14,10 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
+import androidx.core.view.descendants
 import com.lenomusic.android.data.AppStyle
 import com.lenomusic.android.playback.PlaybackQueue
 import com.lenomusic.android.playback.PlaybackUiState
@@ -153,13 +157,15 @@ private fun Instrumentation.capture(
 internal fun Instrumentation.previewFlip(app: LenoMusicApp, portrait: MainActivity, current: () -> MainActivity) {
     val tracks = runBlocking { withTimeout(7000) { app.repository.localTracksFlow.first { it.isNotEmpty() } } }
     val albums = TrackClassifier.groupByAlbum(tracks.filter { it.playlistName.isBlank() })
-    val sample = albums.first { it.tracks.size >= 4 && it.coverUrl.isNotEmpty() }
+    val sample = albums.firstOrNull { it.title.equals("BOOTLEG", true) && it.tracks.size >= 8 }
+        ?: albums.first { it.tracks.size >= 4 && it.coverUrl.isNotEmpty() }
     runOnMainSync { portrait.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
     Thread.sleep(1200)
     val wide = current()
     for (style in AppStyle.entries) {
         var selected by mutableIntStateOf(1)
         var picks = 0
+        val opened = java.util.concurrent.atomic.AtomicBoolean()
         runOnMainSync {
             wide.setContent {
                 LenoMusicTheme(style = style) {
@@ -167,7 +173,7 @@ internal fun Instrumentation.previewFlip(app: LenoMusicApp, portrait: MainActivi
                         check(list == sample.tracks)
                         selected = index
                         picks++
-                    }, {}, {}, {}, {})
+                    }, {}, {}, {}, {}, resolveOrder = { opened.set(true) })
                 }
             }
         }
@@ -186,10 +192,46 @@ internal fun Instrumentation.previewFlip(app: LenoMusicApp, portrait: MainActivi
         Thread.sleep(660)
         check(picks == 2 && selected != firstPick) { "Track list closed after selection for " + style.key }
         capture(wide, style.key + "-second", 1)
+        if (style == AppStyle.WALKMAN && sample.tracks.size >= 8) {
+            val start = SystemClock.uptimeMillis()
+            send(wide, start, .5f, .85f, MotionEvent.ACTION_DOWN)
+            repeat(9) {
+                Thread.sleep(12)
+                send(wide, start, .5f, .85f - (it + 1) * .061f, MotionEvent.ACTION_MOVE)
+            }
+            send(wide, start, .5f, .30f, MotionEvent.ACTION_UP)
+            Thread.sleep(1350)
+            touch(wide, .5f, .78f)
+            Thread.sleep(420)
+            check(picks == 3 && selected >= AlbumTape(sample.tracks).sides.last().start) {
+                "Last side did not select its original queue index: $selected"
+            }
+            capture(wide, "walkman-last-side", 1)
+        }
+        val beforeDismiss = picks
         touch(wide, 0.12f, 0.5f)
         Thread.sleep(660)
         capture(wide, style.key + "-dismiss", 1)
-        check(picks == 2) { "Outside tap changed track for " + style.key }
+        check(picks == beforeDismiss) { "Outside tap changed track for " + style.key }
+        if (albums.size > 2) {
+            opened.set(false)
+            swipe(wide)
+            Thread.sleep(55)
+            val start = SystemClock.uptimeMillis()
+            send(wide, start, .32f, .45f, MotionEvent.ACTION_DOWN)
+            repeat(8) {
+                Thread.sleep(16)
+                send(wide, start, .32f + (it + 1) * .041f, .45f, MotionEvent.ACTION_MOVE)
+            }
+            send(wide, start, .648f, .45f, MotionEvent.ACTION_UP)
+            Thread.sleep(810)
+            check(!opened.get() && picks == beforeDismiss) { "Drag flipped or played a track for $style" }
+            touch(wide, .50f, .45f)
+            Thread.sleep(650)
+            check(opened.get()) { "Centre did not reopen after reversing $style" }
+            touch(wide, .12f, .5f)
+            Thread.sleep(600)
+        }
     }
 }
 
@@ -203,7 +245,7 @@ internal fun Instrumentation.measureScroll(app: LenoMusicApp, portrait: MainActi
     val wide = current()
     val worker = android.os.HandlerThread("wall-metrics").apply { start() }
     try {
-        for (style in listOf(AppStyle.JADE, AppStyle.CLASSIC)) {
+        for (style in AppStyle.entries) {
             runOnMainSync {
                 wide.setContent {
                     LenoMusicTheme(style = style) {
@@ -266,7 +308,7 @@ internal fun Instrumentation.previewTape(app: LenoMusicApp, host: MainActivity, 
     val tracks = runBlocking { withTimeout(7000) { app.repository.localTracksFlow.first { it.isNotEmpty() } } }
     val albums = TrackClassifier.groupByAlbum(tracks.filter { it.playlistName.isBlank() })
     val sample = (albums.firstOrNull { it.coverUrl.isNotEmpty() } ?: albums.first()).tracks
-    val state = PlaybackUiState(PlaybackQueue(sample, 0), isPlaying = true, durationMs = 200000, positionMs = 46000)
+    val state = PlaybackUiState(PlaybackQueue(sample, sample.lastIndex), isPlaying = true, durationMs = 200000, positionMs = 46000)
     val audio = app.usbHiResAudioManager.snapshot.value
     val cfg = runBlocking { app.settingsRepository.settingsFlow.first() }.copy(style = AppStyle.WALKMAN)
     var skip = 0
@@ -287,7 +329,7 @@ internal fun Instrumentation.previewTape(app: LenoMusicApp, host: MainActivity, 
         host.setContent {
             LenoMusicTheme(style = cfg.style) {
                 DeckPlayer(state, audio, LyricMode.ORIG, false, {}, {}, {}, { skip++ }, { skip-- }, {}, {},
-                    false, { lyrics++ }, {}, {}, {}, {}, {}, {}, {}, Modifier, motionVisible = visible)
+                    false, { lyrics++ }, {}, {}, {}, {}, {}, {}, {}, Modifier, motionVisible = visible, tapeTracks = sample)
             }
         }
     }
@@ -556,4 +598,78 @@ internal fun Instrumentation.previewDaylight(app: LenoMusicApp, host: MainActivi
     }
     Thread.sleep(600)
     capture(wide, "cdwide", 1)
+}
+
+// Exercise the production overlay with a transient skin and without writing any preferences.
+internal fun Instrumentation.previewSettings(app: LenoMusicApp, host: MainActivity) {
+    val saved = runBlocking { app.settingsRepository.settingsFlow.first() }
+    var style by mutableStateOf(AppStyle.MODERN)
+    runOnMainSync {
+        val vm = androidx.lifecycle.ViewModelProvider(host)[AppViewModel::class.java]
+        vm.openSettings()
+        host.setContent {
+            LenoMusicTheme(false, style) { LenoMusicRoot(vm, saved.copy(style = style)) }
+        }
+    }
+    fun nodes(): List<SemanticsNode> {
+        val root = (host.window.decorView as android.view.ViewGroup).descendants
+            .filterIsInstance<RootForTest>().first().semanticsOwner.rootSemanticsNode
+        fun flatten(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap { flatten(it) }
+        return flatten(root)
+    }
+    fun SemanticsNode.has(text: String) =
+        config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+    fun checkUi(block: () -> Unit) {
+        Thread.sleep(420)
+        var failure: Throwable? = null
+        runOnMainSync { failure = runCatching(block).exceptionOrNull() }
+        failure?.let { throw it }
+    }
+    fun click(text: String) = checkUi {
+        val item = nodes().lastOrNull { it.has(text) && it.config.contains(SemanticsActions.OnClick) }
+        check(item?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true) { "Cannot open $text" }
+    }
+    fun back() = checkUi { host.onBackPressedDispatcher.onBackPressed() }
+    Thread.sleep(1100)
+    for (skin in AppStyle.entries) {
+        runOnMainSync { style = skin }
+        checkUi { check(nodes().any { it.has(skin.label) }) { "Missing $skin" } }
+        capture(host, "settings-" + skin.key, 1)
+    }
+    runOnMainSync { style = AppStyle.JADE }
+    click("播放与音质")
+    checkUi { check(nodes().any { it.has("连续播放") }) }
+    capture(host, "settings-audio", 1)
+    click("高级音频设置")
+    checkUi { check(nodes().any { it.has("USB 兼容性与诊断") }) }
+    back()
+    back()
+    checkUi {
+        val field = nodes().last { it.config.contains(SemanticsActions.SetText) }
+        check(field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("缓存")) == true)
+    }
+    click("试听缓存")
+    checkUi { check(nodes().any { it.has("试听缓存上限") }) }
+    capture(host, "settings-cache", 1)
+    back()
+    checkUi { check(nodes().any { it.has("搜索结果") }) }
+    back()
+    click("歌词与显示")
+    checkUi { check(nodes().any { it.has("歌词显示模式") }) }
+    back()
+    click("音源与搜索")
+    checkUi { check(nodes().any { it.has("多源搜索") }) }
+    back()
+    click("下载与存储")
+    checkUi { check(nodes().any { it.has("下载目录") }) }
+    back()
+    click("关于喵喵音乐")
+    checkUi { check(nodes().any { it.has("MeowMusic") }) }
+    back()
+    click("外观与动效")
+    checkUi { check(nodes().any { it.has("界面风格") }) }
+    capture(host, "settings-themes", 1)
+    back()
+    checkUi { check(nodes().any { it.has("播放与音质") }) }
+    check(runBlocking { app.settingsRepository.settingsFlow.first() }.style == saved.style)
 }

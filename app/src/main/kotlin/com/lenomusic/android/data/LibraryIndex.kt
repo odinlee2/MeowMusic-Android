@@ -9,7 +9,8 @@ internal data class IndexedSong(
     val track: SongTrack,
     val language: TrackLanguage,
     val modified: Long,
-    val signature: String
+    val signature: String,
+    val addedAt: Long = modified
 )
 
 /** The repository serializes updates. A partial scan may only replace explicitly requested paths. */
@@ -24,6 +25,9 @@ internal class LibraryIndex(initial: List<IndexedSong>) {
         extract: (File) -> SongTrack,
         persist: (List<IndexedSong>, Set<String>) -> Unit
     ): List<IndexedSong> {
+        // Seed an existing collection from file dates. Later imports may preserve old timestamps.
+        val batchTime = if (fullTree && songs.isEmpty()) null else
+            maxOf(System.currentTimeMillis(), (songs.values.maxOfOrNull { it.addedAt } ?: 0L) + 1)
         val changed = mutableListOf<IndexedSong>()
         val removed = if (fullTree) songs.keys.toMutableSet() else mutableSetOf()
         for (file in files) {
@@ -52,13 +56,15 @@ internal class LibraryIndex(initial: List<IndexedSong>) {
                     String(buffer, 0, reader.read(buffer).coerceAtLeast(0))
                 }
             }.getOrDefault("")
-            changed += IndexedSong(track, TrackClassifier.detectLanguage(track, sample), modified, signature)
+            changed += IndexedSong(track, TrackClassifier.detectLanguage(track, sample), modified, signature,
+                old?.addedAt ?: batchTime ?: modified)
         }
         if (changed.isNotEmpty() || removed.isNotEmpty()) {
             persist(changed, removed)
             removed.forEach { songs.remove(it) }
             changed.forEach { songs[it.track.localPath] = it }
         }
-        return songs.values.sortedByDescending { it.modified }
+        return songs.values.sortedWith(compareByDescending<IndexedSong> { it.addedAt }
+            .thenByDescending { it.modified }.thenBy { it.track.localPath })
     }
 }

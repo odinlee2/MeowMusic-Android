@@ -9,6 +9,8 @@ import com.lenomusic.android.ui.screens.albumColumns
 import com.lenomusic.android.ui.screens.libraryResults
 import com.lenomusic.android.ui.screens.wallIndex
 import com.lenomusic.android.ui.screens.wallTarget
+import com.lenomusic.android.ui.screens.wallReleaseSpeed
+import com.lenomusic.android.ui.screens.wallTravel
 import com.lenomusic.android.ui.screens.wallSlot
 import com.lenomusic.android.ui.screens.wordProgress
 import com.lenomusic.engine.model.SongTrack
@@ -88,6 +90,25 @@ class PlayerAndLibraryTest {
         assertEquals(0, wallTarget(0f, -1000f, 2))
         assertEquals(1, wallTarget(0f, 1000f, 2))
         assertTrue(wallTarget(0f, 5000f, 24) in 1..4)
+    }
+
+    @Test fun releaseKeepsMomentumWithinTheSnapDistance() {
+        assertEquals(5f, wallReleaseSpeed(.8f, 5f), .001f)
+        assertEquals(-5f, wallReleaseSpeed(-.8f, -5f), .001f)
+        assertEquals(0f, wallReleaseSpeed(0f, 400f), 0f)
+        assertEquals(0f, wallReleaseSpeed(-.25f, 1f), 0f)
+        assertTrue(wallReleaseSpeed(.1f, 500f) in .1f..1.11f)
+    }
+
+    @Test fun sleeveTravelStaysContinuousAndMonotoneForEverySkin() {
+        for ((spacing, step) in listOf(.742f to .29f, .64f to .49f, .73f to .51f, .91f to .52f, .742f to .52f)) {
+            fun x(distance: Float) = wallTravel(distance, spacing, step)
+            assertEquals(0f, x(0f), 0f)
+            assertEquals(spacing, x(1f), 0f)
+            assertEquals(spacing + step, x(2f), .0001f)
+            assertEquals(step, (x(1f) - x(.999f)) * 1000f, .001f)
+            assertTrue((1..200).all { x(it / 100f) > x((it - 1) / 100f) })
+        }
     }
 
     @Test fun wordHighlightHandlesSeekingGapsAndMissingDuration() {

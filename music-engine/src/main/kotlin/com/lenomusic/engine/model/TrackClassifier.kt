@@ -133,7 +133,14 @@ object TrackClassifier {
         }
     }
 
-    fun groupByAlbum(tracks: List<SongTrack>): List<AlbumGroup> {
+    fun groupByAlbum(tracks: List<SongTrack>): List<AlbumGroup> =
+        byAlbumSize(albumsInTrackOrder(tracks))
+
+    fun byAlbumSize(albums: List<AlbumGroup>): List<AlbumGroup> =
+        albums.sortedWith(compareByDescending<AlbumGroup> { it.tracks.size }.thenBy { it.title })
+
+    // groupBy preserves first occurrence, independently of disc/track sorting inside each album.
+    fun albumsInTrackOrder(tracks: List<SongTrack>): List<AlbumGroup> {
         return tracks.map(AlbumCatalog::withDisc)
             .groupBy(::albumKey)
             .map { (key, list) ->
@@ -151,7 +158,6 @@ object TrackClassifier {
                     tracks = if (list.first().album.isBlank()) list else AlbumOrder.sorted(list)
                 )
             }
-            .sortedWith(compareByDescending<AlbumGroup> { it.tracks.size }.thenBy { it.title })
     }
 
     fun groupByArtist(tracks: List<SongTrack>): List<ArtistGroup> {

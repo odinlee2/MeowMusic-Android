@@ -21,9 +21,9 @@ import kotlinx.serialization.json.longOrNull
 object KugouSource : MusicSourceAdapter {
     override val sourceId: SourceId = SourceId.KUGOU
 
-    private const val SEARCH_API = "https://mobilecdn.kugou.com/api/v3/search/song?"
-    private const val WEB_SEARCH_API = "https://songsearch.kugou.com/song_search_v2?"
-    private const val CDN_API = "https://trackercdn.kugou.com/i/v2/"
+    private val SEARCH_API get() = SourceConfig.current["kugou.SEARCH_API"]
+    private val WEB_SEARCH_API get() = SourceConfig.current["kugou.WEB_SEARCH_API"]
+    private val CDN_API get() = SourceConfig.current["kugou.CDN_API"]
 
     private val json = Json { ignoreUnknownKeys = true }
 

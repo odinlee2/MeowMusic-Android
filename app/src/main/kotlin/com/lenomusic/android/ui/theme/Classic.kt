@@ -10,7 +10,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,8 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -197,9 +194,9 @@ fun ClassicTile(icon: ImageVector, color: Color) {
 }
 
 @Composable
-fun ClassicSwitch(checked: Boolean, label: String, onChange: (Boolean) -> Unit) {
+fun ClassicSwitch(checked: Boolean) {
     val position by animateFloatAsState(if (checked) 1f else 0f, label = "Switch")
-    Box(Modifier.semantics { contentDescription = label }.toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+    Box(Modifier
         .padding(vertical = 9.dp).size(68.dp, 30.dp).clip(CircleShape)
         .background(if (checked) blueSwitch else classicMetal)
         .border(1.dp, if (checked) Color(0xFF235994) else edge, CircleShape),

@@ -67,7 +67,7 @@ class TwoStageSearchEngine(
             sources.map { src ->
                 async(Dispatchers.IO) {
                     val adapter = SourceRegistry.get(src)
-                    val result = runCatching { adapter.search(http, trimmed, clampedLimit) }
+                    val result = runCatching { http.observeSearch(src.displayName) { adapter.search(http, trimmed, clampedLimit) } }
                     mutex.withLock {
                         result.onSuccess { rows ->
                             val normalized = rows.map(::applyTrialFilter)

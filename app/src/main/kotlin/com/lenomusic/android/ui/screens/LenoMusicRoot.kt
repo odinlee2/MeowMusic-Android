@@ -21,6 +21,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -176,14 +178,24 @@ fun LenoMusicRoot(
     val wallAlbums = remember(localTracks) {
         TrackClassifier.groupByAlbum(localTracks.filter { it.playlistName.isBlank() })
     }
+    val tapeTracks = remember(colors.isTape, wallAlbums, playback.currentTrack) {
+        val song = playback.currentTrack
+        if (colors.isTape && song != null) {
+            wallAlbums.firstOrNull { album -> album.tracks.any { it.matchesRecording(song) } }?.tracks.orEmpty()
+        } else emptyList()
+    }
     val wallVisible = !overlay && (openWall || automatic) && wallAlbums.isNotEmpty()
+    // The wall is opaque. Keep the browser/player state, but don't render their artwork or
+    // expose hidden controls to accessibility services while the wall covers them.
+    val behindWall = if (wallVisible) Modifier.drawWithContent { }.clearAndSetSemantics { } else Modifier
     val openAlbumWall: () -> Unit = { openWall = true }
     val closeAlbumWall: () -> Unit = { openWall = false; dismissed = true }
 
     val view = LocalView.current
     val window = (view.context as? Activity)?.window
     if (window != null) {
-        val darkStage = !colors.isDaylight && !colors.isJade && (wallVisible || (fullPlayer && !overlay))
+        val darkStage = if (wallVisible) colors.isClassic || colors.isTape
+            else !colors.isDaylight && !colors.isJade && fullPlayer && !overlay
         SideEffect {
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !colors.isDark && !darkStage
@@ -250,6 +262,7 @@ fun LenoMusicRoot(
         if (workspace != Workspace.Phone) {
             val playerWidth = (maxWidth * .39f).coerceIn(360.dp, 500.dp)
             Scaffold(
+                modifier = behindWall,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = colors.surfaceCanvas
             ) { innerPad ->
@@ -278,6 +291,7 @@ fun LenoMusicRoot(
                         VerticalDivider(color = colors.hairline)
                         Box(Modifier.width(playerWidth).fillMaxHeight()) {
                             NowPlayingView(
+                                tapeTracks = tapeTracks,
                                 playerVisible = playerVisible,
                                 playback = playback,
                                 audioPath = audioPath,
@@ -313,6 +327,7 @@ fun LenoMusicRoot(
         } else {
             // Compact Phone Layout: 3-Tab Bottom NavigationBar + Floating Living Track Capsule
             Scaffold(
+                modifier = behindWall,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = colors.surfaceCanvas,
                 bottomBar = {
@@ -368,10 +383,12 @@ fun LenoMusicRoot(
         // Full-screen player in single-pane windows
         AnimatedVisibility(
             visible = fullPlayer,
+            modifier = behindWall,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
         ) {
             NowPlayingView(
+                tapeTracks = tapeTracks,
                 playerVisible = playerVisible && showNowPlaying,
                 playback = playback,
                 audioPath = audioPath,
@@ -405,6 +422,7 @@ fun LenoMusicRoot(
         if (wallVisible) {
             AlbumWall(
                 albums = wallAlbums, current = playback.currentTrack, playing = playback.isPlaying,
+                trackProgress = if (colors.isTape) playback.progressFraction else 0f,
                 resolveOrder = viewModel::resolveOpenAlbum,
                 close = closeAlbumWall, onPlay = viewModel::playFromList,
                 toggle = viewModel::togglePlayPause, previous = viewModel::previousTrack, next = viewModel::nextTrack,
@@ -422,6 +440,7 @@ fun LenoMusicRoot(
             exit = fadeOut()
         ) {
             SettingsScreen(
+                active = showSettings && !showDspStudio,
                 settings = settings,
                 audioPath = audioPath,
                 storageStatus = storageStatus,
@@ -725,6 +744,9 @@ private fun TabContentHost(
                 onHide = viewModel::hideSuggestion,
                 onRestore = viewModel::restoreSuggestions,
                 onSelectCategory = viewModel::selectDiscoverCategory,
+                savedPlaylists = viewModel.savedPlaylists.collectAsStateWithLifecycle().value,
+                localTracks = localTracks,
+                onSavePlaylist = { card, saved -> viewModel.setPlaylistSaved(card, saved) },
                 onOpenPlaylist = viewModel::openDiscoverPlaylist,
                 onClosePlaylistDetail = viewModel::closeDiscoverPlaylist,
                 onImportPlaylistToBatch = viewModel::importDiscoverPlaylistToBatch,
@@ -732,7 +754,7 @@ private fun TabContentHost(
                 onDownloadTrack = { viewModel.downloadTrack(it) },
                 onPlaySmartMix = viewModel::playSmartMix,
                 onPlayDiscoverItem = viewModel::playDiscoverItem,
-                onDownloadDiscoverItem = viewModel::downloadDiscoverItem,
+                onDownloadDiscoverItem = { viewModel.downloadDiscoverItem(it) },
                 bottomContentPadding = bottomContentPadding
             )
         }

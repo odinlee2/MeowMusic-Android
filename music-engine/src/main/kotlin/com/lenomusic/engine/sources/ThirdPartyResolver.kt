@@ -168,6 +168,7 @@ object ThirdPartyResolver {
         // 2. vkeys V3
         for (q in QQ_QUALITIES) {
             val resp = http.get("https://api.vkeys.cn/music/tencent/song/link?mid=$mid&quality=$q")
+            if (resp.code == -1 || resp.code == 429 || resp.code >= 500) break
             if (!resp.isOk) continue
             val link = runCatching {
                 val root = json.parseToJsonElement(resp.bodyText).jsonObject

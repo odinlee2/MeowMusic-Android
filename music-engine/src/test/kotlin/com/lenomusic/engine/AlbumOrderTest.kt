@@ -13,6 +13,21 @@ class AlbumOrderTest {
         SongTrack(id, id, "Artist", "Album", playlistName = "My list",
             trackNumber = number, discNumber = disc, albumPosition = position)
 
+    @Test fun recentAlbumsFollowNewestSongWithoutChangingTrackOrCatalogOrder() {
+        val old = (1..7).flatMap { album ->
+            (1..3).map { song("old-$album-$it", it).copy(album = "Old $album") }
+        }
+        val single = song("new", 1).copy(album = "New")
+        val input = listOf(single) + old
+        assertEquals("New", TrackClassifier.albumsInTrackOrder(input).take(6).first().title)
+        assertEquals("New", TrackClassifier.groupByAlbum(input).last().title)
+        val extra = song("extra", 4).copy(album = "Old 7")
+        val recent = TrackClassifier.albumsInTrackOrder(listOf(extra) + input)
+        assertEquals(8, recent.size)
+        assertEquals(listOf("Old 7", "New"), recent.take(2).map { it.title })
+        assertEquals(listOf(1, 2, 3, 4), recent.first().tracks.map { it.trackNumber })
+    }
+
     @Test fun readsOldRecordsAndFractionalTags() {
         val old = Json.decodeFromString<SongTrack>("""{"id":"a","name":"A","artist":"B"}""")
         assertEquals("", AlbumOrder.label(old))

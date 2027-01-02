@@ -124,7 +124,7 @@ class SettingsRepository(private val context: Context) {
         val sources = if (!sourcesSet) {
             SourceId.defaultEnabled
         } else {
-            prefs[Keys.SOURCES].orEmpty().mapNotNull { SourceId.fromId(it) }.toSet()
+            prefs[Keys.SOURCES].orEmpty().mapNotNull { SourceId.fromId(it) }.filterNot { it.catalogOnly }.toSet()
         }
         AppSettings(
             enabledSources = sources,

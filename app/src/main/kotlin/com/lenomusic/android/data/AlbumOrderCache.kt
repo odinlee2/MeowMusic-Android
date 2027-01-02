@@ -72,7 +72,7 @@ internal class AlbumOrderCache(context: Context, private val http: EngineHttpCli
         val album = songs.first().album.trim()
         val artist = TrackClassifier.splitArtists(songs.first().artist).first()
         if (album.isBlank() || artist in listOf("未知艺人", "本地曲目") || !begin("name:$album|$artist")) return
-        for (source in listOf(SourceId.KUWO, SourceId.NETEASE, SourceId.KUGOU)) {
+        for (source in listOf(SourceId.KUWO, SourceId.NETEASE, SourceId.KUGOU, SourceId.QQ)) {
             if (source !in enabled) continue
             val remaining = cached(songs).filter(::missing)
             if (remaining.isEmpty()) return

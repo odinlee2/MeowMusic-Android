@@ -120,6 +120,7 @@ sealed interface LibraryRoute {
     data object Home : LibraryRoute
     data object Songs : LibraryRoute
     data object Playlists : LibraryRoute
+    data class OnlinePlaylist(val card: DiscoverPlaylistCard) : LibraryRoute
     data object ListeningHistory : LibraryRoute
     data class Personal(val id: String) : LibraryRoute
     data object Albums : LibraryRoute
@@ -200,6 +201,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val favorites: StateFlow<Set<String>> = database.favoritesFlow
     val playStats: StateFlow<List<PlayStatEntry>> = database.playStatsFlow
 
+    private val bookmarks = com.lenomusic.android.data.PlaylistBookmarks(app)
+    val savedPlaylists = bookmarks.cards.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun setPlaylistSaved(card: DiscoverPlaylistCard, saved: Boolean, snapshot: List<ImportTrackItem> = emptyList()) {
+        viewModelScope.launch {
+            try {
+                val state = _discoverState.value
+                val known = snapshot.ifEmpty {
+                    if (state.openedPlaylist?.bookmarkKey == card.bookmarkKey) state.openedPlaylistTracks else emptyList()
+                }
+                bookmarks.set(card, saved, known)
+                _snackbarMessages.tryEmit(if (saved) "已收藏到「资料库 → 歌单」" else "已取消歌单收藏")
+                if (saved && known.isEmpty() && state.openedPlaylist?.bookmarkKey != card.bookmarkKey) {
+                    loadOnlinePlaylist(card, refreshBookmark = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _snackbarMessages.tryEmit("歌单收藏保存失败，请重试")
+            }
+        }
+    }
+
     private val memory = app.discoveryMemory
     private var discoveryDate: LocalDate? = null
     private val _discoverState = MutableStateFlow(DiscoverUiState(exploration = memory.mode,
@@ -279,7 +303,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _libraryBackStack.value = listOf(LibraryRoute.Home)
         }
         if (tab == RootTab.DISCOVER && _activeTab.value == RootTab.DISCOVER) {
-            _discoverState.update { it.copy(openedPlaylist = null) }
+            closeDiscoverPlaylist()
         }
         _activeTab.value = tab
     }
@@ -560,6 +584,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadOnlinePlaylist(card: DiscoverPlaylistCard, refreshBookmark: Boolean = false): com.lenomusic.engine.playlist.PlaylistLinkResult {
+        return try {
+            val result = repository.fetchDiscoverPlaylistDetail(card.id)
+            if (result.ok && result.items.isNotEmpty() &&
+                (refreshBookmark || savedPlaylists.value.any { it.bookmarkKey == card.bookmarkKey })) {
+                try {
+                    bookmarks.refresh(card, result.items)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _snackbarMessages.tryEmit("歌单已打开，更新本地曲目表失败")
+                }
+            }
+            if (result.ok && result.items.isEmpty()) result.copy(ok = false, error = "该歌单暂无公开曲目")
+            else if (!result.ok && result.error.isBlank()) result.copy(error = "拉取歌单曲目失败")
+            else result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            com.lenomusic.engine.playlist.PlaylistLinkResult(false, error = "无法读取歌单，请检查网络后重试")
+        }
+    }
+
     fun openDiscoverPlaylist(card: DiscoverPlaylistCard) {
         playlistDetailJob?.cancel()
         _discoverState.update {
@@ -571,20 +618,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         playlistDetailJob = viewModelScope.launch {
-            val res = repository.fetchDiscoverPlaylistDetail(card.id)
+            val res = loadOnlinePlaylist(card)
+            ensureActive()
             _discoverState.update {
-                if (res.ok) {
-                    it.copy(
-                        loadingPlaylistDetail = false,
-                        openedPlaylistTracks = res.items,
-                        playlistDetailError = if (res.items.isEmpty()) "该歌单暂无公开曲目" else ""
-                    )
-                } else {
-                    it.copy(
-                        loadingPlaylistDetail = false,
-                        playlistDetailError = res.error.ifBlank { "拉取歌单曲目失败" }
-                    )
-                }
+                if (it.openedPlaylist?.bookmarkKey != card.bookmarkKey) it
+                else it.copy(loadingPlaylistDetail = false, openedPlaylistTracks = res.items,
+                    playlistDetailError = if (res.ok) "" else res.error)
             }
         }
     }
@@ -611,18 +650,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playDiscoverItem(items: List<ImportTrackItem>, index: Int) {
         if (index !in items.indices) return
-        playFromList(com.lenomusic.android.playback.discoveryTracks(items), index)
+        val local = com.lenomusic.android.data.OfflineIndex(localTracks.value)
+        val queue = com.lenomusic.android.playback.discoveryTracks(items).mapIndexed { i, pending ->
+            local.match(items[i]) ?: pending
+        }
+        playFromList(queue, index)
     }
 
-    fun downloadDiscoverItem(item: ImportTrackItem) {
+    fun downloadDiscoverItem(item: ImportTrackItem, playlistName: String = _discoverState.value.openedPlaylist?.name.orEmpty()) {
         val itemKey = "${item.platform}:${item.platformId}:${item.title}"
-        val activePlaylistName = _discoverState.value.openedPlaylist?.name.orEmpty()
         viewModelScope.launch {
             _discoverState.update { it.copy(resolvingItemKey = itemKey) }
             val resolved = repository.resolveDiscoverTrack(item, settings.value.enabledSources)
             _discoverState.update { if (it.resolvingItemKey == itemKey) it.copy(resolvingItemKey = null) else it }
             if (resolved != null) {
-                downloadTrack(resolved, playlistName = activePlaylistName)
+                downloadTrack(resolved, playlistName = playlistName)
             } else {
                 _snackbarMessages.tryEmit("暂未找到《${item.title}》的可用下载直链")
             }
@@ -690,7 +732,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    suspend fun inspectAlbum(tracks: List<SongTrack>, force: Boolean) = repository.checkAlbum(tracks, force)
+    suspend fun inspectAlbum(tracks: List<SongTrack>, force: Boolean, reference: SourceId? = null) = repository.checkAlbum(tracks, force, reference)
 
     fun lockAlbum(key: String, order: List<SongTrack>?) {
         viewModelScope.launch {
@@ -856,7 +898,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         autoDownloadAfter: Boolean = false
     ) {
         val existing = _searchState.value.completedAlbums[album.key]
-        if (existing != null && existing.completed) {
+        if (existing != null && existing.completed && (autoDownloadAfter || (existing.hasOfficialList && existing.unavailableCount == 0))) {
             if (autoDownloadAfter) {
                 val target = existing.tracks.ifEmpty { album.tracks }
                 downloadCategoryGroup(target, "专辑《${album.title}》", DownloadFolderMode.BY_ARTIST_ALBUM)
@@ -1326,10 +1368,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onStoragePermissionResume() {
+    fun onStoragePermissionResume(returningFromBackground: Boolean) {
         val wasPublic = storageStatus.value.usingPublicMusicDir
         viewModelScope.launch {
-            val migrated = repository.refreshStorageStatus(autoMigrateIfReady = true)
+            val migrated = repository.refreshStorageStatus(autoMigrateIfReady = true, rescan = returningFromBackground)
             val nowPublic = storageStatus.value.usingPublicMusicDir
             if (!wasPublic && nowPublic) {
                 val msg = if (migrated > 0) {

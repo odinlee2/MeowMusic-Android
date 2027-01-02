@@ -24,8 +24,8 @@ import kotlinx.serialization.json.jsonPrimitive
 object KuwoSource : MusicSourceAdapter {
     override val sourceId: SourceId = SourceId.KUWO
 
-    private const val SEARCH_BASE = "http://www.kuwo.cn/search/searchMusicBykeyWord?"
-    private const val SIGNED_URL = "http://nmobi.kuwo.cn/mobi.s?f=web&type=convert_url_with_sign"
+    private val SEARCH_BASE get() = SourceConfig.current["kuwo.SEARCH_BASE"] + "?"
+    private val SIGNED_URL get() = SourceConfig.current["kuwo.SIGNED_URL"]
     private const val OFFICIAL_UA = "okhttp/3.10.0"
     private const val MIN_AUDIO_BYTES = 131_072L
 

@@ -2,6 +2,7 @@ package com.lenomusic.engine.sources
 
 import com.lenomusic.engine.crypto.QqCrypto
 import com.lenomusic.engine.model.FormatUtils
+import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.ProbeState
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.SourceId
@@ -26,12 +27,12 @@ import java.util.concurrent.atomic.AtomicReference
 object QqSource : MusicSourceAdapter {
     override val sourceId: SourceId = SourceId.QQ
 
-    private const val API = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+    private val API get() = SourceConfig.current["qq.API"]
     private const val MOD_SEARCH = "music.search.SearchCgiService"
     private const val METH_SEARCH = "DoSearchForQQMusicMobile"
     private const val MOD_VKEY = "music.vkey.GetVkey"
     private const val METH_VKEY = "UrlGetVkey"
-    private const val CV = "13020508"
+    private val CV get() = SourceConfig.current["qq.CV"]
     private const val UID = "3931641530"
     private const val GUID = "1000000000"
 
@@ -135,9 +136,8 @@ object QqSource : MusicSourceAdapter {
                     .orEmpty()
                 val albumObj = s["album"] as? JsonObject
                 val album = albumObj?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val albumMid = albumObj?.get("mid")?.jsonPrimitive?.contentOrNull
-                    ?.ifBlank { albumObj["albummid"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-                    ?.ifBlank { s["albummid"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+                val albumMid = listOf(albumObj?.get("mid"), albumObj?.get("albummid"), s["albummid"])
+                    .firstNotNullOfOrNull { it?.jsonPrimitive?.contentOrNull?.takeIf { id -> id.isNotBlank() && id != "0" } }
                     .orEmpty()
 
                 var prefix = ""
@@ -214,10 +214,13 @@ object QqSource : MusicSourceAdapter {
         return ""
     }
 
-    override fun probeTrack(http: EngineHttpClient, track: SongTrack): SongTrack {
+    override fun probeTrack(http: EngineHttpClient, track: SongTrack): SongTrack =
+        http.withProbeBudget(12_000) { probeOnce(http, track) }
+
+    private fun probeOnce(http: EngineHttpClient, track: SongTrack, allowUnknownSize: Boolean = false): SongTrack {
         val mid = songMidOf(track.id)
         // 1. Third-party aggregator (lossless first)
-        val tp = ThirdPartyResolver.resolve(http, SourceId.QQ, mid)
+        val tp = http.withProbeBudget(4_000) { ThirdPartyResolver.resolve(http, SourceId.QQ, mid) }
         if (tp != null && tp.url.startsWith("http") && tp.ext.isNotBlank()) {
             val sz = if (tp.sizeBytes > 0L) tp.sizeBytes else if (track.ext == tp.ext) track.sizeBytes else 0L
             if (sz > 0L) {
@@ -233,7 +236,7 @@ object QqSource : MusicSourceAdapter {
         val official = officialDirectUrl(http, track.id)
         if (official.startsWith("http")) {
             val payload = ThirdPartyResolver.buildPayload(http, official, 0L)
-            if (payload.sizeBytes > 0L) {
+            if (payload.sizeBytes > 0L || allowUnknownSize) {
                 return track.copy(
                     directUrl = payload.url,
                     ext = payload.ext.ifBlank { FormatUtils.extFromUrl(official).ifBlank { "mp3" } },
@@ -255,9 +258,24 @@ object QqSource : MusicSourceAdapter {
                 )
             }
         }
-        return track.copy(
-            probeState = if (track.sizeBytes > 0L && track.ext.isNotBlank()) ProbeState.READY else ProbeState.NO_LINK
-        )
+        // File sizes in the catalogue are metadata, not evidence of a usable URL.
+        return track.copy(directUrl = "", probeState = ProbeState.NO_LINK)
+    }
+
+    override fun findAlbumId(http: EngineHttpClient, albumName: String, artistName: String): String {
+        if (albumName.isBlank() || artistName.isBlank()) return ""
+        val rows = http.withProbeBudget(6_000) { searchOnce(http, "$artistName $albumName", 20).first }
+        return matchingAlbumId(rows, albumName, artistName)
+    }
+
+    internal fun matchingAlbumId(rows: List<SongTrack>, albumName: String, artistName: String): String {
+        val title = TrackClassifier.normalizeAlbumKeyTitle(albumName)
+        val artist = TrackClassifier.splitArtists(artistName).first()
+        return rows.filter {
+            it.albumId.isNotBlank() && it.albumId != "0" &&
+                TrackClassifier.normalizeAlbumKeyTitle(it.album) == title &&
+                TrackClassifier.splitArtists(it.artist).any { name -> name.equals(artist, ignoreCase = true) }
+        }.groupingBy { it.albumId }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
     }
 
     override fun fetchAlbumTracks(
@@ -345,17 +363,6 @@ object QqSource : MusicSourceAdapter {
 
     override fun resolveDirectUrl(http: EngineHttpClient, track: SongTrack): SongTrack {
         if (track.directUrl.startsWith("http")) return track.copy(probeState = ProbeState.READY)
-        val probed = probeTrack(http, track)
-        if (probed.directUrl.startsWith("http")) return probed
-        val official = officialDirectUrl(http, track.id)
-        return if (official.startsWith("http")) {
-            track.copy(
-                directUrl = official,
-                ext = FormatUtils.extFromUrl(official).ifBlank { track.ext.ifBlank { "mp3" } },
-                probeState = ProbeState.READY
-            )
-        } else {
-            track.copy(probeState = ProbeState.NO_LINK)
-        }
+        return http.withProbeBudget(12_000) { probeOnce(http, track, allowUnknownSize = true) }
     }
 }

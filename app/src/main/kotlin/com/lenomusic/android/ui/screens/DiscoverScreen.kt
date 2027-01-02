@@ -38,6 +38,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -105,6 +108,9 @@ fun DiscoverScreen(
     onHide: (SongTrack?, DiscoverPlaylistCard?) -> Unit,
     onRestore: () -> Unit,
     onSelectCategory: (String) -> Unit,
+    savedPlaylists: List<com.lenomusic.android.data.SavedPlaylist>,
+    localTracks: List<SongTrack>,
+    onSavePlaylist: (DiscoverPlaylistCard, Boolean) -> Unit,
     onOpenPlaylist: (DiscoverPlaylistCard) -> Unit,
     onClosePlaylistDetail: () -> Unit,
     onImportPlaylistToBatch: (DiscoverPlaylistCard) -> Unit,
@@ -125,11 +131,18 @@ fun DiscoverScreen(
     var showAllRadio by rememberSaveable { mutableStateOf(false) }
     val recommendedScroll = rememberLazyListState()
     val categoryScroll = rememberLazyListState()
+    val savedKeys = remember(savedPlaylists) { savedPlaylists.mapTo(hashSetOf()) { it.bookmarkKey } }
     val openedPlaylist = state.openedPlaylist
     if (openedPlaylist != null) {
         DiscoverPlaylistDetailView(
             card = openedPlaylist,
-            tracks = state.openedPlaylistTracks,
+            localTracks = localTracks,
+            saved = openedPlaylist.bookmarkKey in savedKeys,
+            onSavedChange = { onSavePlaylist(openedPlaylist, it) },
+            onRetry = { onOpenPlaylist(openedPlaylist) },
+            tracks = state.openedPlaylistTracks.ifEmpty {
+                savedPlaylists.firstOrNull { it.bookmarkKey == openedPlaylist.bookmarkKey }?.items.orEmpty()
+            },
             loading = state.loadingPlaylistDetail,
             resolvingTrackKey = state.resolvingItemKey,
             errorMessage = state.playlistDetailError,
@@ -236,7 +249,8 @@ fun DiscoverScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         items(state.forYouPlaylists, key = { it.id }) { card ->
-                            PlaylistSquareCard(card, { onOpenPlaylist(card) }, { onHide(null, card) }, Modifier.width(cardWidth))
+                            PlaylistSquareCard(card, { onOpenPlaylist(card) }, { onHide(null, card) },
+                            card.bookmarkKey in savedKeys, { onSavePlaylist(card, it) }, Modifier.width(cardWidth))
                         }
                     }
                 }
@@ -292,7 +306,8 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     row.forEach { card ->
-                        PlaylistSquareCard(card, { onOpenPlaylist(card) }, { onHide(null, card) }, Modifier.weight(1f))
+                        PlaylistSquareCard(card, { onOpenPlaylist(card) }, { onHide(null, card) },
+                            card.bookmarkKey in savedKeys, { onSavePlaylist(card, it) }, Modifier.weight(1f))
                     }
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
@@ -507,6 +522,8 @@ private fun PlaylistSquareCard(
     card: DiscoverPlaylistCard,
     onClick: () -> Unit,
     onHide: () -> Unit,
+    saved: Boolean,
+    onSavedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LenoTheme.colors
@@ -528,6 +545,7 @@ private fun PlaylistSquareCard(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+            PlaylistHeart(saved, onSavedChange, Modifier.align(Alignment.BottomStart), overlay = true)
             IconButton(onClick = onHide, modifier = Modifier.align(Alignment.BottomEnd).size(48.dp)) {
                 Icon(Icons.Rounded.RemoveCircleOutline, "不感兴趣",
                     Modifier.background(Color.Black.copy(alpha = .55f), CircleShape).padding(5.dp).size(18.dp), tint = Color.White)
@@ -574,8 +592,29 @@ private fun PlaylistSquareCard(
 }
 
 @Composable
-private fun DiscoverPlaylistDetailView(
+internal fun PlaylistHeart(saved: Boolean, onChange: (Boolean) -> Unit,
+                           modifier: Modifier = Modifier, overlay: Boolean = false) {
+    val colors = LenoTheme.colors
+    IconToggleButton(checked = saved, onCheckedChange = onChange, modifier = modifier.size(48.dp)) {
+        Icon(if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            if (saved) "取消收藏歌单" else "收藏歌单",
+            modifier = if (overlay) Modifier.background(Color.Black.copy(alpha = .60f), CircleShape)
+                .padding(5.dp).size(19.dp) else Modifier.size(25.dp),
+            tint = when {
+                saved -> if (overlay || colors.isDark) Color(0xFFFF657D) else Color(0xFFD92348)
+                overlay -> Color.White
+                else -> colors.textSecondary
+            })
+    }
+}
+
+@Composable
+internal fun DiscoverPlaylistDetailView(
     card: DiscoverPlaylistCard,
+    localTracks: List<SongTrack>,
+    saved: Boolean,
+    onSavedChange: (Boolean) -> Unit,
+    onRetry: () -> Unit,
     tracks: List<ImportTrackItem>,
     loading: Boolean,
     resolvingTrackKey: String?,
@@ -588,6 +627,12 @@ private fun DiscoverPlaylistDetailView(
     modifier: Modifier = Modifier
 ) {
     val colors = LenoTheme.colors
+    val offline = remember(localTracks) { com.lenomusic.android.data.OfflineIndex(localTracks) }
+    val available = remember(tracks, offline) { tracks.map { offline.match(it) != null } }
+    val localOnly = errorMessage.isNotBlank() && available.any { it }
+    val playable = remember(tracks, localOnly, available) {
+        if (localOnly) tracks.filterIndexed { i, _ -> available[i] } else tracks
+    }
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -658,23 +703,32 @@ private fun DiscoverPlaylistDetailView(
                                 MetaBadge(text = card.reason, highlighted = true)
                             }
                         }
+                        PlaylistHeart(saved, onSavedChange)
                     }
                     Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = onImportAll,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(44.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("整单多源无损匹配下载")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onPlayItem(playable, 0) },
+                            enabled = playable.isNotEmpty() && (errorMessage.isBlank() || localOnly),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill, contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(20.dp))
+                            Text(if (localOnly) "播放离线歌曲" else "播放全部")
+                        }
+                        TextButton(onClick = onImportAll, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(19.dp), tint = colors.accentText)
+                            Text(" 整单下载", color = colors.accentText)
+                        }
                     }
                 }
             }
         }
 
-        if (loading) {
+        if (loading && tracks.isEmpty()) {
             item {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accentText)
@@ -685,13 +739,17 @@ private fun DiscoverPlaylistDetailView(
         } else if (errorMessage.isNotBlank()) {
             item {
                 Text(
-                    text = errorMessage,
+                    text = if (tracks.isEmpty()) errorMessage else "暂时无法更新，显示上次保存的曲目表",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.signalDanger,
                     modifier = Modifier.padding(16.dp)
                 )
+                TextButton(onClick = onRetry, modifier = Modifier.padding(horizontal = 10.dp)) {
+                    Text("重新加载", color = colors.accentText)
+                }
             }
-        } else {
+        }
+        if (tracks.isNotEmpty()) {
             itemsIndexed(tracks, key = { idx, t -> "${idx}_${t.platformId}_${t.title}" }) { idx, item ->
                 val itemKey = "${item.platform}:${item.platformId}:${item.title}"
                 val isResolving = resolvingTrackKey == itemKey
@@ -700,7 +758,10 @@ private fun DiscoverPlaylistDetailView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !isResolving) { onPlayItem(tracks, idx) }
+                                .clickable(enabled = !isResolving) {
+                                    if (localOnly && available[idx]) onPlayItem(playable, available.take(idx).count { it })
+                                    else onPlayItem(tracks, idx)
+                                }
                                 .padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -729,7 +790,10 @@ private fun DiscoverPlaylistDetailView(
                                     )
                                 }
                             }
-                            if (isResolving) {
+                            if (available[idx]) {
+                                Text("可离线", color = colors.signalSuccess, style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp))
+                            } else if (isResolving) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,

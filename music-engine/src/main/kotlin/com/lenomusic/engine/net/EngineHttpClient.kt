@@ -105,9 +105,46 @@ class EngineHttpClient(
         }
     }
 
+    // Synchronous adapters may issue several requests on one IO worker for a single track.
+    // A stalled service must not consume a full socket timeout for every fallback.
+    val health = SourceHealth()
+    private val searchName = ThreadLocal<String>()
+
+    internal fun <T> observeSearch(name: String, block: () -> T): T {
+        searchName.set(name)
+        return try { block() } finally { searchName.remove() }
+    }
+
+    private val deadlineNanos = ThreadLocal<Long>()
+
+    internal fun <T> withProbeBudget(millis: Long, block: () -> T): T {
+        val previous = deadlineNanos.get()
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis)
+        deadlineNanos.set(if (previous == null) end else minOf(end, previous))
+        return try {
+            block()
+        } finally {
+            if (previous == null) deadlineNanos.remove() else deadlineNanos.set(previous)
+        }
+    }
+
     private fun execute(client: OkHttpClient, request: Request): HttpResp {
-        return runCatching {
-            client.newCall(request).execute().use { resp ->
+        val service = when {
+            deadlineNanos.get() != null -> request.url.host
+            searchName.get() != null -> searchName.get() + " · " + request.url.host
+            else -> null
+        }
+        if (service != null && health.cooling(service)) return HttpResp(-1, ByteArray(0), emptyMap())
+        val start = System.nanoTime()
+        var failure = ""
+        val response = runCatching {
+            val call = client.newCall(request)
+            deadlineNanos.get()?.let { end ->
+                val remaining = end - System.nanoTime()
+                if (remaining <= 0) return HttpResp(-1, ByteArray(0), emptyMap())
+                call.timeout().timeout(minOf(remaining, TimeUnit.SECONDS.toNanos(3)), TimeUnit.NANOSECONDS)
+            }
+            call.execute().use { resp ->
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
                 val map = LinkedHashMap<String, String>()
                 for (i in 0 until resp.headers.size) {
@@ -116,8 +153,17 @@ class EngineHttpClient(
                 HttpResp(resp.code, bytes, map)
             }
         }.getOrElse {
+            failure = when (it) {
+                is java.net.UnknownHostException -> "域名解析失败"
+                is javax.net.ssl.SSLException -> "TLS 失败"
+                is java.io.InterruptedIOException -> "超时"
+                else -> "连接失败"
+            }
             HttpResp(-1, ByteArray(0), emptyMap())
         }
+        if (service != null) health.record(service, response.code,
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start), failure)
+        return response
     }
 
     companion object {

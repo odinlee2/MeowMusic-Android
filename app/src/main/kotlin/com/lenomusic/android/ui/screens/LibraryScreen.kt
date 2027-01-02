@@ -71,7 +71,9 @@ import com.lenomusic.engine.model.AlbumGroup
 import com.lenomusic.engine.model.ArtistGroup
 import com.lenomusic.engine.model.FormatUtils
 import com.lenomusic.engine.model.LanguageGroup
-import com.lenomusic.engine.model.PlaylistGroup
+import com.lenomusic.android.data.OfflineIndex
+import com.lenomusic.android.data.PlaylistEntry
+import com.lenomusic.android.data.mergedPlaylists
 import com.lenomusic.engine.model.SongTrack
 import com.lenomusic.engine.model.TrackClassifier
 import com.lenomusic.engine.model.TrackLanguage
@@ -106,11 +108,14 @@ fun LibraryScreen(
 ) {
     val personal = viewModel.personalLists.collectAsStateWithLifecycle().value
     val history = viewModel.listeningHistory.collectAsStateWithLifecycle().value
+    val saved = viewModel.savedPlaylists.collectAsStateWithLifecycle().value
     val playlists = remember(localTracks) { TrackClassifier.groupByPlaylist(localTracks) }
+    val offline = remember(localTracks) { OfflineIndex(localTracks) }
+    val entries = remember(saved, playlists, offline) { mergedPlaylists(saved, playlists, offline) }
     // Exclude tracks downloaded inside 歌单/<name>/ from Albums & Artists so importing a 60-track
     // multi-artist playlist never clutters Albums and Artists with dozens of 1-song artists.
     val standaloneTracks = remember(localTracks) { localTracks.filter { it.playlistName.isBlank() } }
-    val albums = remember(standaloneTracks) { TrackClassifier.groupByAlbum(standaloneTracks) }
+    val recentAlbums = remember(standaloneTracks) { TrackClassifier.albumsInTrackOrder(standaloneTracks) }
     val artists = remember(standaloneTracks) { TrackClassifier.groupByArtist(standaloneTracks) }
     val languages = remember(localTracks, trackLanguages) { TrackClassifier.groupByLanguage(localTracks, trackLanguages) }
     val favoriteTracks = remember(localTracks, favorites) { localTracks.filter { it.uniqueKey in favorites } }
@@ -123,13 +128,13 @@ fun LibraryScreen(
             onInspectTrack = onInspectTrack,
             localTracks = localTracks,
             historyCount = history.size,
-            playlistCount = playlists.size + personal.size,
-            albumCount = albums.size,
+            playlistCount = entries.size + personal.size,
+            albumCount = recentAlbums.size,
             artistCount = artists.size,
             languageCount = languages.size,
             favoriteCount = favoriteTracks.size,
             losslessCount = losslessTracks.size,
-            albums = albums,
+            recentAlbums = recentAlbums,
             storageStatus = storageStatus,
             onNavigate = onNavigate,
             onPlayTrack = onPlayTrack,
@@ -152,11 +157,21 @@ fun LibraryScreen(
         LibraryRoute.Playlists -> PlaylistsListView(
             viewModel = viewModel,
             personal = personal,
-            playlists = playlists,
+            entries = entries,
+            localTracks = localTracks,
             onBack = onPopBack,
-            onOpenPlaylist = { onNavigate(LibraryRoute.PlaylistDetail(it.name)) },
+            onOpenPlaylist = {
+                onNavigate(it.saved?.let { savedList -> LibraryRoute.OnlinePlaylist(savedList.card) }
+                    ?: LibraryRoute.PlaylistDetail(it.name))
+            },
             bottomContentPadding = bottomContentPadding,
             modifier = modifier
+        )
+
+        is LibraryRoute.OnlinePlaylist -> SavedPlaylistPage(
+            viewModel, route.card, saved.firstOrNull { it.bookmarkKey == route.card.bookmarkKey },
+            localTracks, entries.firstOrNull { it.key == route.card.bookmarkKey }?.folder?.tracks.orEmpty(),
+            onPopBack, bottomContentPadding, modifier
         )
 
         is LibraryRoute.PlaylistDetail -> {
@@ -212,7 +227,7 @@ fun LibraryScreen(
 
         LibraryRoute.Albums -> AlbumsGridView(
             openAlbumWall = openAlbumWall,
-            albums = albums,
+            albums = remember(recentAlbums) { TrackClassifier.byAlbumSize(recentAlbums) },
             onBack = onPopBack,
             onOpenAlbum = { onNavigate(LibraryRoute.AlbumDetail(it.key)) },
             bottomContentPadding = bottomContentPadding,
@@ -300,7 +315,7 @@ private fun LibraryHomeView(
     languageCount: Int,
     favoriteCount: Int,
     losslessCount: Int,
-    albums: List<AlbumGroup>,
+    recentAlbums: List<AlbumGroup>,
     storageStatus: StorageStatus,
     onNavigate: (LibraryRoute) -> Unit,
     onPlayTrack: (List<SongTrack>, Int) -> Unit,
@@ -516,7 +531,7 @@ private fun LibraryHomeView(
                     }
                 }
             } else {
-                item {
+                if (recentAlbums.isNotEmpty()) item {
                     if (colors.isJade) JadeSection("最近添加") else Text(
                         text = "最近添加",
                         style = MaterialTheme.typography.headlineSmall.letterpress(colors.isClassic),
@@ -525,7 +540,7 @@ private fun LibraryHomeView(
                     )
                 }
 
-                val rows = albums.take(maxOf(6, columns * 2)).chunked(columns)
+                val rows = recentAlbums.take(maxOf(6, columns * 2)).chunked(columns)
                 items(rows) { pair ->
                     Row(
                         modifier = Modifier
@@ -1205,131 +1220,40 @@ private fun LanguagesListView(
 private fun PlaylistsListView(
     viewModel: AppViewModel,
     personal: List<com.lenomusic.android.data.PersonalList>,
-    playlists: List<PlaylistGroup>,
+    entries: List<PlaylistEntry>,
+    localTracks: List<SongTrack>,
     onBack: () -> Unit,
-    onOpenPlaylist: (PlaylistGroup) -> Unit,
+    onOpenPlaylist: (PlaylistEntry) -> Unit,
     bottomContentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
     val colors = LenoTheme.colors
-    LazyColumn(
-        modifier = modifier.fillMaxSize().musicCanvas(colors),
-        contentPadding = bottomContentPadding
-    ) {
-        item {
-            SubPageTopBar(title = "歌单", onBack = onBack)
+    LazyColumn(modifier = modifier.fillMaxSize().musicCanvas(colors), contentPadding = bottomContentPadding) {
+        item { SubPageTopBar(title = "歌单", onBack = onBack) }
+        personalListRows(viewModel, personal, localTracks)
+        if (entries.isEmpty() && personal.isEmpty()) item {
+            Text("在「发现」点歌单上的爱心，就能在这里直接听。下载后可离线播放。",
+                Modifier.padding(20.dp), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
         }
-        personalListRows(viewModel, personal)
-        item {
-            Text(
-                text = "已下载的歌单",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
-        }
-        if (playlists.isEmpty()) {
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(LenoRadii.card),
-                    color = colors.surfaceCard
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(36.dp)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text("还没有下载的歌单", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "在「发现」点进精选歌单或在「搜索 → 导入歌单」批量下载后，歌单会自动完整收录在这里。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
+        items(entries, key = { it.key }) { entry ->
+            val card = entry.saved?.card
+            val cover = entry.folder?.coverUrl.orEmpty().ifBlank { card?.coverUrl.orEmpty() }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).musicGroup(colors)
+                .clip(RoundedCornerShape(11.dp)).background(colors.surfaceCard)
+                .clickable { onOpenPlaylist(entry) }.padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                PlaylistArtwork(cover)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(entry.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (entry.count > 0) entry.count.toString() + " 首" else "在线歌单",
+                            style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        OfflineLabel(entry.offline, entry.available)
                     }
                 }
-            }
-        } else {
-            itemsIndexed(playlists, key = { _, g -> g.name }) { idx, group ->
-                Surface(color = colors.surfaceCard, modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenPlaylist(group) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.accentText.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (group.coverUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = group.coverUrl,
-                                        contentDescription = group.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.QueueMusic,
-                                        contentDescription = null,
-                                        tint = colors.accentText
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = group.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val sz = group.totalSizeBytes.takeIf { it > 0L }?.let { " · ${FormatUtils.formatSize(it)}" }.orEmpty()
-                                    Text(
-                                        text = "${group.tracks.size} 首$sz",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (group.hasLossless) {
-                                        MetaBadge(text = "FLAC", highlighted = true)
-                                    }
-                                }
-                            }
-                            Icon(
-                                Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = colors.textSecondary.copy(alpha = 0.6f)
-                            )
-                        }
-                        if (idx < playlists.lastIndex) {
-                            HorizontalDivider(modifier = Modifier.padding(start = 84.dp), color = colors.hairline)
-                        }
-                    }
-                }
+                if (card != null) PlaylistHeart(true, { viewModel.setPlaylistSaved(card, it) })
+                else Icon(Icons.Rounded.ChevronRight, null, tint = colors.textSecondary)
             }
         }
     }

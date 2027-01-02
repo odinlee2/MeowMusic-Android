@@ -84,7 +84,8 @@ internal fun DeckPlayer(
     play: () -> Unit, next: () -> Unit, previous: () -> Unit, seek: (Long) -> Unit,
     loop: () -> Unit, lyrics: Boolean, switchFace: () -> Unit, cycleLyrics: () -> Unit,
     like: () -> Unit, save: () -> Unit, inspect: () -> Unit, queue: () -> Unit,
-    signal: () -> Unit, volume: (Int) -> Unit, modifier: Modifier, motionVisible: Boolean = true
+    signal: () -> Unit, volume: (Int) -> Unit, modifier: Modifier, motionVisible: Boolean = true,
+    tapeTracks: List<SongTrack> = emptyList()
 ) {
     val track = playback.currentTrack ?: return
     if (LenoTheme.colors.isDaylight) return DaylightPlayer(playback, audio, lyricMode, favorite, dismiss,
@@ -124,7 +125,7 @@ internal fun DeckPlayer(
                                     0.78f to paper.copy(alpha = 0.84f), 1f to Color.Transparent
                                 )).padding(bottom = 48.dp) else Modifier)
                                 .padding(horizontal = 24.dp))
-                    } else Jacket(track, playback, motionVisible && !lyrics, previous, next, switchFace)
+                    } else Jacket(track, playback, motionVisible && !lyrics, previous, next, switchFace, tapeTracks)
                 }
                 if (playback.errorMessage.isNotBlank()) {
                     Text(playback.errorMessage, Modifier.align(Alignment.BottomCenter).background(Color(0xD0000000))
@@ -188,7 +189,7 @@ private fun GlassKey(icon: ImageVector, label: String, click: () -> Unit) {
 
 @Composable
 private fun Jacket(track: SongTrack, playback: PlaybackUiState, motionVisible: Boolean,
-                   previous: () -> Unit, next: () -> Unit, lyrics: () -> Unit) {
+                   previous: () -> Unit, next: () -> Unit, lyrics: () -> Unit, tapeTracks: List<SongTrack>) {
     val jade = LenoTheme.colors.isJade
     val openLyrics = Modifier.clickable(onClickLabel = "查看歌词", onClick = lyrics)
     val latestPrev by rememberUpdatedState(previous)
@@ -206,7 +207,11 @@ private fun Jacket(track: SongTrack, playback: PlaybackUiState, motionVisible: B
             ) { change, x -> change.consume(); distance += x }
         }.then(if (jade) Modifier else openLyrics), contentAlignment = Alignment.Center) {
         if (LenoTheme.colors.isTape) {
-            TapeDeckFace(track, playback.progressFraction, playback.isPlaying && !playback.isBuffering, motionVisible)
+            val tape = remember(tapeTracks) { AlbumTape(tapeTracks) }
+            val index = remember(tapeTracks, track) { tapeTracks.indexOfFirst { it.matchesRecording(track) } }
+            val progress = if (index < 0) playback.progressFraction else tape.progress(index, playback.progressFraction)
+            TapeDeckFace(track, progress, playback.isPlaying && !playback.isBuffering, motionVisible,
+                tape.stock, tape.sideAt(index)?.label ?: "–")
             return@BoxWithConstraints
         }
         if (jade) {

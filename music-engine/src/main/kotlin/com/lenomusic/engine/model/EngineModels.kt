@@ -8,11 +8,18 @@ enum class SourceId(val id: String, val displayName: String, val summary: String
     NETEASE("netease", "网易云", "weapi 搜索 + 无损聚合兜底，支持双语译文歌词"),
     KUGOU("kugou", "酷狗", "移动端三档 + WebFilter 母带升级 + CDN 免签直链"),
     QQ("qq", "QQ音乐", "QIMEI36 设备指纹 + 落月 V2 限流兜底 + 三级直链"),
-    YINYUEKU("yinyueku", "音乐库", "聚合站免签搜索，阶段 B 逐首探测直链与体积");
+    YINYUEKU("yinyueku", "音乐库", "聚合站免签搜索，阶段 B 逐首探测直链与体积"),
+    APPLE_CATALOG("apple_catalog", "Apple 台湾区", "仅用于核对专辑"),
+    MUSICBRAINZ("musicbrainz", "MusicBrainz", "仅用于核对专辑"),
+    ASSISTANT("assistant", "Music Assistant", "远端曲库");
+
+    val catalogOnly: Boolean get() = this in catalogs
 
     companion object {
         fun fromId(raw: String): SourceId? = entries.firstOrNull { it.id.equals(raw, ignoreCase = true) }
-        val defaultEnabled: Set<SourceId> = entries.toSet()
+        val catalogs = setOf(APPLE_CATALOG, MUSICBRAINZ, ASSISTANT)
+        val searchable = entries.filterNot { it in catalogs }
+        val defaultEnabled: Set<SourceId> = searchable.toSet()
     }
 }
 
@@ -102,7 +109,7 @@ data class SongTrack(
         get() = FormatUtils.formatDuration(durationSec)
 
     val isDownloadable: Boolean
-        get() = sizeBytes > 0 && ext.isNotBlank() && probeState == ProbeState.READY
+        get() = !source.catalogOnly && sizeBytes > 0 && ext.isNotBlank() && probeState == ProbeState.READY
 
     val isLossless: Boolean
         get() = ext.equals("flac", ignoreCase = true) ||

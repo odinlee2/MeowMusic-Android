@@ -142,7 +142,11 @@ fun SearchScreen(
     }
     val dedupedRemovedCount = dedupeResult?.removedCount ?: 0
 
-    val groupedAlbums = remember(visibleTracks) { TrackClassifier.groupByAlbum(visibleTracks) }
+    // Keep the album entry accessible even when the last search hit has no playable link.
+    val groupedAlbums = remember(snap.allTracks, settings.formatFilter, settings.dedupeSearchResults) {
+        val candidates = snap.allTracks.filter { settings.formatFilter.isBlank() || it.ext.equals(settings.formatFilter, true) }
+        TrackClassifier.groupByAlbum(if (settings.dedupeSearchResults) SearchResultDeduper.dedupe(candidates).tracks else candidates)
+    }
     val groupedArtists = remember(visibleTracks) { TrackClassifier.groupByArtist(visibleTracks) }
     var expandedGroupKey by remember(snap.keyword) { mutableStateOf<String?>(null) }
 
@@ -238,6 +242,8 @@ fun SearchScreen(
                 )
             }
 
+            item { AssistantEntry(searchState.query) }
+
             // Scope Bar: Format Filter + 5 Source Chips
             item {
                 Spacer(Modifier.height(10.dp))
@@ -278,7 +284,7 @@ fun SearchScreen(
                             )
                         )
                     }
-                    items(SourceId.entries) { src ->
+                    items(SourceId.searchable) { src ->
                         val enabled = src in settings.enabledSources
                         FilterChip(
                             selected = enabled,
@@ -298,7 +304,7 @@ fun SearchScreen(
             }
 
             // View Mode Switcher: 单曲 / 按专辑 / 按艺人 (for category batch download!)
-            if (visibleTracks.isNotEmpty()) {
+            if (visibleTracks.isNotEmpty() || groupedAlbums.isNotEmpty()) {
                 item {
                     SingleChoiceSegmentedButtonRow(
                         modifier = Modifier
@@ -362,7 +368,7 @@ fun SearchScreen(
                                 "（${snap.sourceErrors.keys.joinToString("/") { it.displayName }} 请求异常）"
                             } else ""
                             Text(
-                                text = "命中：${visibleTracks.size} 首可播$dedupeInfo  |  $summary$errInfo",
+                                text = "命中：${visibleTracks.count { it.isDownloadable }} 首可播$dedupeInfo  |  $summary$errInfo",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary
                             )
@@ -421,7 +427,7 @@ fun SearchScreen(
             }
 
             // Results Rendering by View Mode
-            if (visibleTracks.isNotEmpty()) {
+            if (visibleTracks.isNotEmpty() || viewMode == SearchViewMode.ALBUMS) {
                 when (viewMode) {
                     SearchViewMode.TRACKS -> {
                         itemsIndexed(visibleTracks, key = { idx, t -> "${t.uniqueKey}_$idx" }) { index, track ->
@@ -466,11 +472,11 @@ fun SearchScreen(
                             val expanded = expandedGroupKey == "alb_${album.key}"
                             val completion = searchState.completedAlbums[album.key]
                             val completedFiltered = remember(completion, settings.formatFilter) {
-                                val raw = completion?.tracks.orEmpty()
+                                val raw = completion?.catalog.orEmpty()
                                 if (settings.formatFilter.isBlank()) raw
                                 else raw.filter { it.ext.equals(settings.formatFilter, ignoreCase = true) }
                             }
-                            val displayTracks = if (completion != null && completedFiltered.isNotEmpty()) {
+                            val displayTracks = if (!completion?.catalog.isNullOrEmpty()) {
                                 completedFiltered
                             } else {
                                 album.tracks
@@ -480,15 +486,13 @@ fun SearchScreen(
                                 else alternatesByKey + completion.alternatesByKey
                             }
                             val seedTracksForCompletion = remember(album, snap.allTracks, alternatesByKey) {
-                                val normAlb = TrackClassifier.normalizeAlbumKeyTitle(album.title)
-                                val allMatchingRaw = snap.allTracks.filter {
-                                    TrackClassifier.normalizeAlbumKeyTitle(it.album) == normAlb
-                                }
-                                (album.tracks + album.tracks.flatMap { alternatesByKey[it.uniqueKey].orEmpty() } + allMatchingRaw)
+                                (album.tracks + album.tracks.flatMap { alternatesByKey[it.uniqueKey].orEmpty() } + snap.allTracks)
+                                    .filter { TrackClassifier.albumKey(it) == album.key }
                                     .distinctBy { it.uniqueKey }
                             }
-                            val downloadableCount = displayTracks.count { it.isDownloadable }
-                            val hasLosslessAny = displayTracks.any { it.isLossless }
+                            val playable = displayTracks.filter { it.isDownloadable }
+                            val downloadableCount = playable.size
+                            val hasLosslessAny = playable.any { it.isLossless }
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -531,7 +535,7 @@ fun SearchScreen(
                                             Spacer(Modifier.height(2.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 val countText = when {
-                                                    completion?.inProgress == true -> "${album.artist} · 补全中…"
+                                                    completion?.inProgress == true && completion.catalog.isEmpty() -> "${album.artist} · 补全中…"
                                                     else -> "${album.artist} · ${displayTracks.size} 首"
                                                 }
                                                 Text(
@@ -542,7 +546,7 @@ fun SearchScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false)
                                                 )
-                                                if (completion?.completed == true && album.title != "单曲合集") {
+                                                if (completion?.hasOfficialList == true && completion.completed && completion.unavailableCount == 0 && downloadableCount == completion.catalog.size) {
                                                     MetaBadge(text = "完整", highlighted = true)
                                                 }
                                                 if (hasLosslessAny) MetaBadge(text = "FLAC", highlighted = true)
@@ -558,7 +562,7 @@ fun SearchScreen(
                                                     onCompleteAlbum(album, seedTracksForCompletion, true)
                                                 }
                                             },
-                                            enabled = completion?.inProgress != true && (downloadableCount > 0 || album.title != "单曲合集"),
+                                            enabled = completion?.inProgress != true && (downloadableCount > 0 || (completion == null && album.title != "单曲合集")),
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                             modifier = Modifier.height(38.dp)
@@ -566,7 +570,12 @@ fun SearchScreen(
                                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.accentText)
                                             Spacer(Modifier.width(4.dp))
                                             Text(
-                                                text = if (completion?.inProgress == true) "补全中" else "整专下",
+                                                text = when {
+                                                    completion?.inProgress == true -> "检查中"
+                                                    completion?.completed == true && downloadableCount == 0 -> "暂无直链"
+                                                    completion?.completed == true && (!completion.hasOfficialList || downloadableCount < completion.catalog.size) -> "下载 $downloadableCount 首"
+                                                    else -> "整专下"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.accentText
                                             )
@@ -603,7 +612,7 @@ fun SearchScreen(
                                                 Spacer(Modifier.height(4.dp))
                                                 Text(
                                                     text = if (completion.probeTotal > 0) {
-                                                        "正在跨平台补全整张专辑曲目 (${completion.probedCount}/${completion.probeTotal})…"
+                                                        "正在检查曲目链接 (${completion.probedCount}/${completion.probeTotal})…"
                                                     } else {
                                                         "正在获取《${album.title}》官方完整曲目表…"
                                                     },
@@ -621,7 +630,10 @@ fun SearchScreen(
                                                 isDownloaded = track.uniqueKey in downloadedKeys,
                                                 showSourceBadge = true,
                                                 mergedAlternateCount = alts.size,
-                                                onClick = { onPlayTrack(displayTracks, idx) },
+                                                onClick = {
+                                                    val index = playable.indexOf(track)
+                                                    if (index >= 0) onPlayTrack(playable, index) else onInspectTrack(track, alts)
+                                                },
                                                 onDownloadClick = { onDownloadTrack(track) },
                                                 onMoreClick = { onInspectTrack(track, alts) }
                                             )
@@ -629,14 +641,20 @@ fun SearchScreen(
                                                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = colors.hairline)
                                             }
                                         }
-                                        if (completion?.completed == true && completion.unavailableCount > 0) {
+                                        if (completion?.completed == true && (!completion.hasOfficialList || completion.unavailableCount > 0)) {
                                             HorizontalDivider(color = colors.hairline)
                                             Text(
-                                                text = "已展示全部 ${displayTracks.size} 首可播曲目（另有 ${completion.unavailableCount} 首官方曲目在已启用音源中暂无可用直链）",
+                                                text = buildString {
+                                                    if (!completion.hasOfficialList) append("未获取完整曲目表，暂用搜索结果。")
+                                                    if (completion.unavailableCount > 0) append(completion.unavailableCount).append(" 首暂无可用直链，可能是网络超时或平台限制。")
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.textSecondary,
                                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                                             )
+                                            TextButton(onClick = { onCompleteAlbum(album, seedTracksForCompletion, false) }) {
+                                                Text("重新检查专辑")
+                                            }
                                         }
                                     }
                                 }
@@ -733,7 +751,7 @@ fun SearchScreen(
             }
 
             // Honest hidden-items bar
-            if (snap.hiddenTotalCount > 0 && !snap.stageAInProgress) {
+            if (snap.hiddenTotalCount > 0 && !snap.stageAInProgress && viewMode != SearchViewMode.ALBUMS) {
                 item {
                     Surface(
                         modifier = Modifier

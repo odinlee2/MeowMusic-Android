@@ -34,14 +34,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var returningFromBackground = false
+
     override fun onStop() {
+        returningFromBackground = !isChangingConfigurations
         (application as LenoMusicApp).playbackController.checkpoint()
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
-        appViewModel.onStoragePermissionResume()
+        appViewModel.onStoragePermissionResume(returningFromBackground)
+        returningFromBackground = false
     }
 
     companion object {

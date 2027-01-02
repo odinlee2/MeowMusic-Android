@@ -14,5 +14,5 @@ object SourceRegistry {
     fun get(sourceId: SourceId): MusicSourceAdapter =
         adapters[sourceId] ?: error("Unsupported source: $sourceId")
 
-    fun all(): List<MusicSourceAdapter> = SourceId.entries.map { get(it) }
+    fun all(): List<MusicSourceAdapter> = SourceId.searchable.map { get(it) }
 }

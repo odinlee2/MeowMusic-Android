@@ -77,7 +77,14 @@ internal fun ChoosePersonalList(vm: AppViewModel, tracks: List<SongTrack>, dismi
         dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
 }
 
-internal fun LazyListScope.personalListRows(vm: AppViewModel, lists: List<PersonalList>) {
+@Composable
+internal fun OfflineLabel(count: Int, all: Boolean) {
+    if (count > 0) Text(if (all) "可离线" else "$count 首可离线",
+        color = LenoTheme.colors.signalSuccess, style = MaterialTheme.typography.labelSmall)
+}
+
+internal fun LazyListScope.personalListRows(vm: AppViewModel, lists: List<PersonalList>, local: List<SongTrack>) {
+    val paths = local.mapTo(hashSetOf()) { it.localPath }
     item {
         val colors = LenoTheme.colors
         var creating by remember { mutableStateOf(false) }
@@ -97,11 +104,15 @@ internal fun LazyListScope.personalListRows(vm: AppViewModel, lists: List<Person
             .clip(RoundedCornerShape(11.dp)).background(colors.surfaceCard)
             .clickable { vm.navigateLibrary(LibraryRoute.Personal(list.id)) }.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Artwork(list.tracks.firstOrNull()?.coverUrl.orEmpty())
+            PlaylistArtwork(list.tracks.firstOrNull()?.coverUrl.orEmpty())
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(list.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${list.tracks.size} 首", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val count = list.tracks.count { it.localPath.isNotBlank() && it.localPath in paths }
+                    Text(list.tracks.size.toString() + " 首", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    OfflineLabel(count, count == list.tracks.size)
+                }
             }
             Icon(Icons.Rounded.ChevronRight, null, tint = colors.textSecondary)
         }
@@ -109,7 +120,7 @@ internal fun LazyListScope.personalListRows(vm: AppViewModel, lists: List<Person
 }
 
 @Composable
-private fun Artwork(url: String) {
+internal fun PlaylistArtwork(url: String) {
     val colors = LenoTheme.colors
     Box(Modifier.size(46.dp).musicCover(colors).clip(RoundedCornerShape(5.dp))
         .background(colors.chipContainer), contentAlignment = Alignment.Center) {
@@ -199,7 +210,7 @@ internal fun ListeningPage(
                 Row(Modifier.fillMaxWidth().background(colors.surfaceCard)
                     .clickable { vm.playFromList(tracks, index) }.padding(start = 16.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Artwork(track.coverUrl)
+                    PlaylistArtwork(track.coverUrl)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(track.name, color = if (track.uniqueKey == currentKey) colors.accentText else colors.textPrimary,
                             style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

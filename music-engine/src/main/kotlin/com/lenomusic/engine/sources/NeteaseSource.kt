@@ -24,8 +24,8 @@ object NeteaseSource : MusicSourceAdapter {
     override val sourceId: SourceId = SourceId.NETEASE
 
     private const val BASE = "https://music.163.com"
-    private const val SEARCH_PATH = "/weapi/search/get?csrf_token="
-    private const val URL_PATH = "/weapi/song/enhance/player/url/v1?csrf_token="
+    private val SEARCH_PATH get() = SourceConfig.current["netease.SEARCH_PATH"]
+    private val URL_PATH get() = SourceConfig.current["netease.URL_PATH"]
     private const val LEVEL = "exhigh"
 
     private val json = Json { ignoreUnknownKeys = true }

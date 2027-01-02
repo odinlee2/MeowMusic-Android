@@ -31,16 +31,26 @@ internal fun AlbumTools(album: AlbumGroup, vm: AppViewModel) {
     val locked = album.tracks.any { it.manualRank > 0 }
     var rows by remember(album.key) { mutableStateOf(emptyList<SongTrack>()) }
     var checking by remember(album.key) { mutableStateOf(false) }
-    var failed by remember(album.key) { mutableStateOf(false) }
+    var failure by remember(album.key) { mutableStateOf("") }
+    var reference by remember(album.key) { mutableStateOf<SourceId?>(null) }
+    var choosing by remember { mutableStateOf(false) }
     var revision by remember(album.key) { mutableIntStateOf(0) }
     var dialog by rememberSaveable(album.key) { mutableStateOf("") }
     val filling = album.key in vm.fillingAlbums.collectAsStateWithLifecycle().value
     LaunchedEffect(album.key, album.tracks.size, revision) {
         checking = true
         try {
-            val result = vm.inspectAlbum(album.tracks, revision > 0)
-            failed = result == null
+            val result = vm.inspectAlbum(album.tracks, revision > 0, reference)
+            failure = if (result != null) "" else if (reference == SourceId.ASSISTANT) "未找到匹配专辑，请检查聚合曲库连接及账号" else "未取得可靠曲目表，保留原有顺序"
             if (result != null) rows = result.catalog
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (e: com.lenomusic.engine.sources.CatalogFailure) {
+            failure = if (e.status == 503 || e.status == 429) "目录服务繁忙，请稍后重试或更换目录" else "目录请求失败 · HTTP " + e.status
+        } catch (e: com.lenomusic.engine.sources.AssistantFailure) {
+            failure = "聚合曲库请求失败 · HTTP " + e.status
+        } catch (_: Exception) {
+            failure = "核对失败，请检查网络或更换目录"
         } finally {
             checking = false
         }
@@ -67,7 +77,19 @@ internal fun AlbumTools(album: AlbumGroup, vm: AppViewModel) {
                 }
                 if (checking) CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp),
                     color = colors.accentText, strokeWidth = 2.dp)
-                else IconButton(onClick = { revision++ }) {
+                else Box {
+                    IconButton(onClick = { choosing = true }) { Icon(Icons.Rounded.MoreVert, "选择专辑核对目录") }
+                    DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                        SourceId.catalogs.forEach { source ->
+                            DropdownMenuItem(text = { Text("用" + source.displayName + "核对") }, onClick = {
+                                choosing = false
+                                reference = source
+                                revision++
+                            })
+                        }
+                    }
+                }
+                if (!checking) IconButton(onClick = { reference = null; revision++ }) {
                     Icon(Icons.Rounded.Refresh, "重新核对曲目表", tint = colors.accentText)
                 }
             }
@@ -77,8 +99,8 @@ internal fun AlbumTools(album: AlbumGroup, vm: AppViewModel) {
                     modifier = Modifier.fillMaxWidth(), color = colors.accentText, trackColor = colors.chipContainer)
                 if (report.uncertain.isNotEmpty()) Text("另有 ${report.uncertain.size} 首待核对，已排除在补全之外",
                     Modifier.padding(top = 6.dp), color = colors.textSecondary, style = MaterialTheme.typography.labelSmall)
-                if (failed) Text("更新失败，保留上次核对结果", color = colors.textSecondary)
             }
+            if (!checking && failure.isNotEmpty() && revision > 0) Text(failure, color = colors.textSecondary)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (album.tracks.size > 1 || locked) TextButton(onClick = { dialog = "edit" }) {
                     Icon(if (locked) Icons.Rounded.Lock else Icons.Rounded.Reorder, null,
@@ -89,6 +111,7 @@ internal fun AlbumTools(album: AlbumGroup, vm: AppViewModel) {
                 if (report != null) TextButton(enabled = !filling && !checking, onClick = { dialog = "check" }) {
                     Text(when {
                         filling -> "匹配中…"
+                        report.catalog.first().source.catalogOnly -> "查看曲目表"
                         report.missing.isNotEmpty() -> "补全 ${report.missing.size} 首"
                         else -> "查看曲目表"
                     }, color = colors.accentText)
@@ -109,18 +132,19 @@ internal fun AlbumTools(album: AlbumGroup, vm: AppViewModel) {
 @Composable
 private fun CatalogDialog(report: AlbumReport, close: () -> Unit, download: (List<SongTrack>) -> Unit) {
     val colors = LenoTheme.colors
+    val reference = report.catalog.first().source.catalogOnly
     var selection by remember(report) { mutableStateOf(report.missing.toSet()) }
     AlertDialog(onDismissRequest = close, containerColor = colors.surfaceCard,
         title = { Text("核对专辑曲目") },
         text = {
             Column {
-                Text("只下载勾选的缺曲。待核对的曲目不会下载。", style = MaterialTheme.typography.bodyMedium)
+                Text(if (reference) "此目录仅用于核对曲序及缺曲。" else "只下载勾选的缺曲。待核对的曲目不会下载。", style = MaterialTheme.typography.bodyMedium)
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     itemsIndexed(report.catalog) { _, row ->
                         val missing = row in report.missing
                         val checked = row in selection
                         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                            .clickable(enabled = missing, role = Role.Checkbox) {
+                            .clickable(enabled = missing && !reference, role = Role.Checkbox) {
                                 selection = if (checked) selection - row else selection + row
                             }, verticalAlignment = Alignment.CenterVertically) {
                             Text(AlbumOrder.label(row), style = MaterialTheme.typography.labelMedium,
@@ -128,6 +152,7 @@ private fun CatalogDialog(report: AlbumReport, close: () -> Unit, download: (Lis
                             Text(row.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
                             when {
+                                missing && reference -> Text("缺曲", style = MaterialTheme.typography.labelSmall)
                                 missing -> Checkbox(checked, onCheckedChange = null)
                                 row in report.uncertain -> Text("待核对", style = MaterialTheme.typography.labelSmall)
                                 else -> Icon(Icons.Rounded.Check, "已收录", tint = colors.signalSuccess)
@@ -138,11 +163,11 @@ private fun CatalogDialog(report: AlbumReport, close: () -> Unit, download: (Lis
             }
         },
         confirmButton = {
-            if (report.missing.isNotEmpty()) Button(enabled = selection.isNotEmpty(),
+            if (!reference && report.missing.isNotEmpty()) Button(enabled = selection.isNotEmpty(),
                 onClick = { download(report.missing.filter { it in selection }) }) { Text("下载 ${selection.size} 首") }
             else TextButton(onClick = close) { Text("完成", color = colors.accentText) }
         },
-        dismissButton = { if (report.missing.isNotEmpty()) TextButton(onClick = close) { Text("取消", color = colors.accentText) } })
+        dismissButton = { if (!reference && report.missing.isNotEmpty()) TextButton(onClick = close) { Text("取消", color = colors.accentText) } })
 }
 
 @Composable

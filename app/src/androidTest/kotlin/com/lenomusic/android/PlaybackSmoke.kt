@@ -8,6 +8,7 @@ import com.lenomusic.android.playback.PlayerWidget
 import com.lenomusic.android.ui.screens.LenoMusicRoot
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
@@ -41,6 +42,10 @@ import java.util.concurrent.TimeUnit
 
 /** Run with adb shell am instrument -w com.lenomusic.android.test/com.lenomusic.android.PlaybackSmoke */
 class PlaybackSmoke : Instrumentation() {
+    private var settingsPreview = false
+    private var assistantCheck = false
+    private var qqCatalog = false
+    private var sourceSync = false
     private var albumName = ""
     private var albumCheck = false
     private var discover = false
@@ -58,6 +63,10 @@ class PlaybackSmoke : Instrumentation() {
     private var mediaPages = false
 
     override fun onCreate(arguments: Bundle?) {
+        settingsPreview = arguments?.getString("preview") == "settings"
+        assistantCheck = arguments?.getString("preview") == "assistant"
+        qqCatalog = arguments?.getString("preview") == "qqcatalog"
+        sourceSync = arguments?.getString("preview") == "sources"
         albumName = arguments?.getString("album").orEmpty()
         albumCheck = arguments?.getString("preview") == "albumcheck"
         discover = arguments?.getString("preview") == "discover"
@@ -81,6 +90,83 @@ class PlaybackSmoke : Instrumentation() {
         waitForIdleSync()
         val app = targetContext.applicationContext as LenoMusicApp
         runBlocking { app.playbackReady.await() }
+        if (settingsPreview) {
+            val result = runCatching { previewSettings(app, portraitActivity(app)) }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("settings", result.exceptionOrNull()?.stackTraceToString()?.take(1200) ?: "OK")
+            })
+            return
+        }
+        if (assistantCheck) {
+            val result = runCatching { AssistantSmoke.verify(app) }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("assistant", result.getOrElse { it.stackTraceToString().take(750) })
+            })
+            return
+        }
+        if (qqCatalog) {
+            // Read only album metadata. No playback, download, or saved search history.
+            val qq = com.lenomusic.engine.sources.QqSource
+            val report = listOf("魔杰座", "十一月的萧邦").map { title ->
+                runCatching {
+                    val id = qq.findAlbumId(app.httpClient, title, "周杰伦")
+                    check(id.isNotBlank()) { "no matching album ID" }
+                    val rows = qq.fetchAlbumTracks(app.httpClient, id, title, "周杰伦")
+                    check(rows.isNotEmpty() && rows.all { it.album == title }) { "catalog mismatch" }
+                    val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=" +
+                        com.lenomusic.engine.net.EngineHttpClient.urlEncode(id) + "&format=json&inCharset=utf8&outCharset=utf-8"
+                    val raw = app.httpClient.get(url, qq.downloadHeaders())
+                    val list = org.json.JSONObject(raw.bodyText).getJSONObject("data").getJSONArray("list")
+                    val flags = (0 until list.length()).map { list.getJSONObject(it).optJSONObject("pay") }
+                    // Simulate all links unavailable on the real catalogue without requesting audio.
+                    val adapter = object : com.lenomusic.engine.sources.MusicSourceAdapter by qq {
+                        override fun probeTrack(http: com.lenomusic.engine.net.EngineHttpClient, track: SongTrack) =
+                            track.copy(probeState = com.lenomusic.engine.model.ProbeState.NO_LINK)
+                    }
+                    val states = runBlocking {
+                        com.lenomusic.engine.search.AlbumCompletionEngine(app.httpClient) { adapter }
+                            .completeAlbum(title, title, "周杰伦", rows.take(3), setOf(qq.sourceId)).toList()
+                    }
+                    val done = states.last()
+                    check(done.hasOfficialList && done.completed && done.catalog.size == rows.size && done.tracks.isEmpty())
+                    check(states.any { it.probedCount == 0 && it.catalog.size == rows.size })
+                    title + " tracks=" + rows.size + " paydownload=" + flags.groupingBy { it?.optInt("paydownload", -1) }.eachCount() +
+                        " payplay=" + flags.groupingBy { it?.optInt("payplay", -1) }.eachCount() + " preserved=" + done.catalog.size
+                }
+            }
+            finish(if (report.all { it.isSuccess }) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("catalog", report.joinToString { result -> result.getOrElse { it.toString() } })
+            })
+            return
+        }
+        if (sourceSync) {
+            val result = runCatching {
+                val activity = portraitActivity(app)
+                runOnMainSync { ViewModelProvider(activity)[AppViewModel::class.java].openSettings() }
+                waitForIdleSync()
+                // Exercise the real network and persistence without overwriting user configuration.
+                val sandbox = object : android.content.ContextWrapper(app) {
+                    override fun getSharedPreferences(name: String, mode: Int) =
+                        app.getSharedPreferences("smoke_sources_only", mode)
+                }
+                runBlocking {
+                    val updates = com.lenomusic.android.data.SourceUpdates(sandbox, app.httpClient.okHttp, this)
+                    updates.checkNow()
+                    val status = kotlinx.coroutines.withTimeout(45000) { updates.state.first { !it.busy } }
+                    check(status.label.startsWith("上游同步")) { status.message }
+                    val reloaded = com.lenomusic.android.data.SourceUpdates(sandbox, app.httpClient.okHttp, this)
+                    check(reloaded.state.value.label == status.label)
+                    reloaded.restore()
+                    check(reloaded.state.first { !it.busy }.label.startsWith("内置"))
+                    status.label + " / " + status.message + " / reload + restore OK"
+                }
+            }
+            app.deleteSharedPreferences("smoke_sources_only")
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("sources", result.getOrElse { it.toString() })
+            })
+            return
+        }
         if (albumName.isNotBlank()) {
             val result = runCatching {
                 val activity = portraitActivity(app)

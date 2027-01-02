@@ -54,6 +54,35 @@ class LibraryAndQueueTest {
     }
 
     @Test
+    fun newImportsWithOldFileDatesStayFirstAcrossRescansAndRestart() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            fun audio(name: String, date: Long) = File(dir, name).apply {
+                writeText("audio")
+                assertTrue(setLastModified(date))
+            }
+            val a = audio("a.flac", 3000000L)
+            val b = audio("b.flac", 4000000L)
+            var index = LibraryIndex(emptyList())
+            fun scan(vararg files: File, full: Boolean = true) =
+                index.update(files.toList(), full, false, { true },
+                    { song.copy(id = it.name, localPath = it.absolutePath) }, { _, _ -> })
+            assertEquals(b.name, scan(a, b).first().track.id)
+            val c = audio("c.flac", 1000000L)
+            val added = scan(c, full = false)
+            assertEquals(c.name, added.first().track.id)
+            index = LibraryIndex(added.reversed())
+            a.appendText("edited tags")
+            assertEquals(listOf(c.name, b.name, a.name), scan(a, b, c).map { it.track.id })
+            val d = audio("d.flac", 1000000L)
+            assertEquals(d.name, scan(a, b, c, d).first().track.id)
+            assertEquals(c.name, scan(a, b, c).first().track.id)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun incrementalScanRestoresIndexAndInvalidatesOnlyChangedSongs() {
         val dir = kotlin.io.path.createTempDirectory().toFile()
         try {

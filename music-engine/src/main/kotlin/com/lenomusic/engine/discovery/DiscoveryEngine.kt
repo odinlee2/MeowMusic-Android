@@ -46,6 +46,7 @@ data class RadioTrackItem(
     val reason: String
 )
 
+@kotlinx.serialization.Serializable
 data class DiscoverPlaylistCard(
     val id: String,
     val name: String,
@@ -57,6 +58,8 @@ data class DiscoverPlaylistCard(
     val reason: String = "",
     val platform: String = "netease"
 ) {
+    val bookmarkKey: String get() = "$platform:$id"
+
     val shareUrl: String
         get() = when (platform) {
             "netease" -> "https://music.163.com/#/playlist?id=$id"
